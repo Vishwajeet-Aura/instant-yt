@@ -11,7 +11,9 @@
     "fetch-sidecars": "node scripts/fetch-sidecars.mjs",
     "ensure-icons": "node scripts/ensure-icons.mjs",
     "doctor": "node scripts/doctor.mjs",
-    "setup": "node scripts/setup.mjs"
+    "setup": "node scripts/setup.mjs",
+    "build:installer": "node scripts/ensure-icons.mjs && node scripts/fetch-sidecars.mjs && tauri build",
+    "build:portable": "node scripts/ensure-icons.mjs && node scripts/fetch-sidecars.mjs && tauri build --no-bundle"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

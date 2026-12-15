@@ -170,3 +170,18 @@ your project is still restricted.
 MIT. Bundled ffmpeg builds are GPL — release installers must include
 the ffmpeg license texts. yt-dlp is public domain (Unlicense); deno
 is MIT.
+
+## Build a Windows installer (.exe)
+
+```powershell
+npm run build:installer
+```
+
+Produces `src-tauri/target/release/bundle/nsis/instant-yt_<version>_x64-setup.exe`
+— double-click to install like any app (Start menu + desktop shortcut,
+sidecars bundled). Your data lives in Windows app-data, so installing,
+updating, or uninstalling never deletes channels, drafts, downloads, or
+your connected destination.
+
+`npm run build:portable` builds just `src-tauri/target/release/instant-yt.exe`
+(no installer; sidecars must sit beside it).
