@@ -246,22 +246,30 @@ fn upsert_entries(
 async fn ingest(app: &tauri::AppHandle, db: &Db, url: &str) -> Result<Channel, String> {
     let base = normalize_channel_url(url);
     let cookies = cookies_browser(db);
-    let videos = fetch_tab(app, &base, "videos", &cookies).await?;
-    // Shorts tab may 404 for channels without Shorts — treat as empty.
-    let shorts = fetch_tab(app, &base, "shorts", &cookies).await.unwrap_or(Value::Null);
+    // Either tab may be missing (Shorts-only or videos-only channels).
+    let videos_res = fetch_tab(app, &base, "videos", &cookies).await;
+    let shorts_res = fetch_tab(app, &base, "shorts", &cookies).await;
+    let (videos, shorts) = match (videos_res, shorts_res) {
+        (Ok(v), Ok(s)) => (v, s),
+        (Ok(v), Err(_)) => (v, Value::Null),
+        (Err(_), Ok(s)) => (Value::Null, s),
+        (Err(e), Err(_)) => return Err(e),
+    };
+    // Channel metadata from whichever tab answered.
+    let meta = if videos.is_null() { &shorts } else { &videos };
 
-    let yt_channel_id = videos["channel_id"]
+    let yt_channel_id = meta["channel_id"]
         .as_str()
-        .or_else(|| videos["uploader_id"].as_str())
+        .or_else(|| meta["uploader_id"].as_str())
         .ok_or("could not resolve channel id from that link")?
         .to_string();
-    let title = videos["channel"]
+    let title = meta["channel"]
         .as_str()
-        .or_else(|| videos["uploader"].as_str())
+        .or_else(|| meta["uploader"].as_str())
         .unwrap_or("Unknown channel")
         .to_string();
-    let handle = videos["uploader_id"].as_str().map(|s| s.to_string());
-    let avatar = videos["thumbnails"]
+    let handle = meta["uploader_id"].as_str().map(|s| s.to_string());
+    let avatar = meta["thumbnails"]
         .as_array()
         .and_then(|t| t.last())
         .and_then(|t| t["url"].as_str())
@@ -282,7 +290,9 @@ async fn ingest(app: &tauri::AppHandle, db: &Db, url: &str) -> Result<Channel, S
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
-    upsert_entries(&conn, channel_id, "video", &videos)?;
+    if !videos.is_null() {
+        upsert_entries(&conn, channel_id, "video", &videos)?;
+    }
     if !shorts.is_null() {
         upsert_entries(&conn, channel_id, "short", &shorts)?;
     }
