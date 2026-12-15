@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import type { Destination, QueueItem, QueueStats } from "../types";
+import type { Destination, QueueItem, QueueStats, Settings } from "../types";
 import { useReorder } from "../state/useReorder";
 import { uploadProgressLabel, useUpload } from "../state/upload";
 import {
@@ -14,6 +14,7 @@ export default function DestinationView() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [stats, setStats] = useState<QueueStats | null>(null);
+  const [settings, setSettings] = useState<Settings | null>(null);
   const upload = useUpload();
 
   async function reload() {
@@ -25,6 +26,7 @@ export default function DestinationView() {
       }
       setQueue(await api.listQueue());
       setStats(await api.queueStats().catch(() => null));
+      setSettings(await api.getSettings().catch(() => null));
       setError(null);
     } catch (e) { setError(String(e)); }
     finally { setLoading(false); }
@@ -121,6 +123,17 @@ export default function DestinationView() {
         </div>
       )}
 
+      {dest && settings?.autoCommentEnabled && !settings.commentScopeGranted && (
+        <div className="banner inline" role="alert" style={{ borderColor: "rgba(251, 191, 36, 0.4)", background: "rgba(251, 191, 36, 0.08)", color: "#fde68a" }}>
+          <IconAlert size={16} />
+          <span>
+            Auto-comments are on, but this Google connection predates them and
+            can't post comments. Disconnect and connect again to grant
+            comment permission — uploads keep working either way.
+          </span>
+        </div>
+      )}
+
       <div className="section-head">
         <h3>Upload queue{queue.length > 0 && <span className="muted num"> · {queue.length}</span>}</h3>
         {stats && (
@@ -174,6 +187,17 @@ export default function DestinationView() {
                     <span className="q-title">{q.videoTitle}</span>
                     {q.error && <div className="q-error">{q.error}</div>}
                     {q.note && <div className="q-note">{q.note}</div>}
+                    {q.commentStatus === "posted" && (
+                      <div className="q-note">
+                        💬 Comment posted — pin it in YouTube Studio
+                        {publishesInFuture(q) ? " (appears when the video publishes)" : ""}
+                      </div>
+                    )}
+                    {q.commentStatus === "failed" && (
+                      <div className="q-error">
+                        Comment failed{q.commentError ? `: ${q.commentError}` : ""}
+                      </div>
+                    )}
                     {q.status === "uploading" && (
                       upload.current?.queueId === q.id ? (
                         <div className="q-upload">
@@ -209,6 +233,12 @@ export default function DestinationView() {
                     {q.status === "failed" && (
                       <button className="ghost" onClick={() => void api.retryQueueItem(q.id).then(reload).catch((e) => setError(String(e)))}>
                         <IconRefresh size={15} /> Retry
+                      </button>
+                    )}
+                    {q.status === "done" && q.commentStatus === "failed" && (
+                      <button className="ghost" title="Post the product-links comment again"
+                        onClick={() => void api.retryQueueComment(q.id).then(reload).catch((e) => setError(String(e)))}>
+                        <IconRefresh size={15} /> Retry comment
                       </button>
                     )}
                     {q.status !== "uploading" && (

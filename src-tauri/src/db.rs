@@ -81,6 +81,18 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         conn.execute_batch("ALTER TABLE upload_queue ADD COLUMN note TEXT")
             .map_err(|e| e.to_string())?;
     }
+    // Per-draft auto-comment override (null/empty = Settings template).
+    if !table_columns(conn, "drafts")?.iter().any(|c| c == "comment_text") {
+        conn.execute_batch("ALTER TABLE drafts ADD COLUMN comment_text TEXT")
+            .map_err(|e| e.to_string())?;
+    }
+    // Auto-comment outcome per upload (posted id / failed + error).
+    for name in ["comment_id", "comment_status", "comment_error"] {
+        if !table_columns(conn, "upload_queue")?.iter().any(|c| c == name) {
+            conn.execute_batch(&format!("ALTER TABLE upload_queue ADD COLUMN {name} TEXT"))
+                .map_err(|e| e.to_string())?;
+        }
+    }
     // Manual drag-and-drop order. Backfill preserves the order each list
     // showed before the column existed; new rows append at the end.
     for (table, backfill) in [

@@ -163,3 +163,16 @@ export const IconGrip = ({ size = 15, className }: P) => (
     <circle cx="9" cy="18" r="1.7" /><circle cx="15" cy="18" r="1.7" />
   </svg>
 );
+
+export const IconType = ({ size = 16, className }: P) => (
+  <svg {...base(size, className)}>
+    <path d="M5 6V4.5A1.5 1.5 0 0 1 6.5 3h11A1.5 1.5 0 0 1 19 4.5V6" />
+    <path d="M12 3v18" /><path d="M9 21h6" />
+  </svg>
+);
+export const IconCopy = ({ size = 15, className }: P) => (
+  <svg {...base(size, className)}>
+    <rect x="9" y="9" width="11" height="11" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </svg>
+);

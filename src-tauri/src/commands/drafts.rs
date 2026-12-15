@@ -39,7 +39,7 @@ pub fn draft_row(conn: &rusqlite::Connection, id: i64) -> Result<Draft, String> 
     conn.query_row(
         "SELECT id, video_id, title, description, tags_json, links_json, thumb_path,
                 trim_start_s, trim_end_s, privacy, category_id, made_for_kids, updated_at,
-                edit_json, edited_path
+                edit_json, edited_path, comment_text
          FROM drafts WHERE id=?1",
         [id],
         |r| {
@@ -61,6 +61,7 @@ pub fn draft_row(conn: &rusqlite::Connection, id: i64) -> Result<Draft, String> 
                 updated_at: r.get(12)?,
                 edit_json: r.get(13)?,
                 edited_path: r.get(14)?,
+                comment_text: r.get(15)?,
             })
         },
     )
@@ -143,8 +144,8 @@ pub fn save_draft(db: State<'_, Db>, draft: Draft) -> Result<Draft, String> {
     conn.execute(
         "UPDATE drafts SET title=?1, description=?2, tags_json=?3, links_json=?4,
                 trim_start_s=?5, trim_end_s=?6, privacy=?7, category_id=?8,
-                made_for_kids=?9, updated_at=datetime('now')
-         WHERE id=?10",
+                made_for_kids=?9, comment_text=?10, updated_at=datetime('now')
+         WHERE id=?11",
         params![
             draft.title,
             draft.description,
@@ -155,6 +156,7 @@ pub fn save_draft(db: State<'_, Db>, draft: Draft) -> Result<Draft, String> {
             draft.privacy,
             draft.category_id,
             draft.made_for_kids as i64,
+            draft.comment_text.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             draft.id
         ],
     )

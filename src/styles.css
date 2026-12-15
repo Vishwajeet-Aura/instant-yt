@@ -784,3 +784,38 @@ tr.reorder-drop-after td { box-shadow: inset 0 -2px 0 0 var(--accent); }
 .ve-dim-badge { font-size: 12px; font-weight: 650; letter-spacing: 0.02em; padding: 3px 10px; border-radius: 999px; background: var(--panel-2); color: var(--text-2); border: 1px solid var(--line-strong); }
 .ve-shorts-warn { margin: 0 0 12px; border-color: rgba(251, 191, 36, 0.4); background: rgba(251, 191, 36, 0.08); color: #fde68a; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .ve-shorts-warn button { flex: none; }
+
+/* ---------- text overlays ---------- */
+.ve-text-stage { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.ve-text-layer {
+  position: absolute; transform: translate(-50%, -50%);
+  white-space: pre; line-height: 1.15; /* no auto-wrap: matches drawtext */
+  cursor: grab; pointer-events: auto; user-select: none; touch-action: none;
+  border-radius: 4px;
+}
+.ve-text-layer:active { cursor: grabbing; }
+.ve-text-layer.selected { outline: 1.5px dashed var(--accent); outline-offset: 3px; }
+.ve-text-group { margin-top: 14px; }
+.ve-layer-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.ve-layer-row {
+  display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+}
+.ve-layer-row.active { border-color: var(--accent); }
+.ve-layer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 600; }
+.ve-layer-actions { display: inline-flex; gap: 2px; flex: none; }
+.ve-layer-actions button { padding: 3px 7px; font-size: 12px; }
+.ve-layer-editor { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.ve-layer-editor .field { margin-bottom: 12px; }
+.ve-layer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
+@media (max-width: 900px) { .ve-layer-grid { grid-template-columns: 1fr; } }
+.ve-color-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ve-color-row input[type="color"], .ve-row input[type="color"] {
+  width: 38px; height: 30px; padding: 2px; background: var(--panel-2);
+  border: 1px solid var(--line-strong); border-radius: 8px; cursor: pointer;
+}
+.ve-swatch {
+  width: 22px; height: 22px; padding: 0; border-radius: 50%;
+  border: 1px solid var(--line-strong); cursor: pointer; flex: none;
+}
+.ve-swatch:hover { transform: scale(1.15); }

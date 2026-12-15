@@ -45,6 +45,7 @@ pub fn run() {
             commands::queue::post_now,
             commands::queue::remove_queue_item,
             commands::queue::retry_queue_item,
+            commands::queue::retry_queue_comment,
             commands::queue::reorder_queue,
             commands::queue::bulk_enqueue_drafts,
             commands::queue::queue_stats,

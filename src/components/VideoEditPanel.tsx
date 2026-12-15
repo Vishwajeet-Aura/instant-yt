@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
-import type { Draft, DraftMediaInfo, VideoEditProgress, VideoEditSettings } from "../types";
+import type { Draft, DraftMediaInfo, TextLayer, VideoEditProgress, VideoEditSettings } from "../types";
 import Panel from "./Panel";
 import {
-  IconCheck, IconCrop, IconFlip, IconPause, IconPlay, IconRefresh,
-  IconRotate, IconScissors, IconVolume, IconWand,
+  IconCheck, IconCopy, IconCrop, IconFlip, IconPause, IconPlay, IconPlus,
+  IconRefresh, IconRotate, IconScissors, IconTrash, IconType, IconVolume, IconWand,
 } from "../icons";
 
 const DEFAULTS: VideoEditSettings = {
@@ -26,7 +26,64 @@ const DEFAULTS: VideoEditSettings = {
   saturation: 1,
   fadeIn: false,
   fadeOut: false,
+  textLayers: [],
 };
+
+/** Font ids resolve to OS font files at render (no bundled fonts);
+    css is the preview approximation of the same family. */
+const FONTS: [string, string, string][] = [
+  ["arial", "Arial", "Arial, Helvetica, sans-serif"],
+  ["arial-black", "Arial Black", "'Arial Black', Arial, sans-serif"],
+  ["impact", "Impact", "Impact, 'Arial Narrow Bold', sans-serif"],
+  ["verdana", "Verdana", "Verdana, Geneva, sans-serif"],
+  ["tahoma", "Tahoma", "Tahoma, Geneva, sans-serif"],
+  ["segoe", "Segoe UI", "'Segoe UI', system-ui, sans-serif"],
+  ["calibri", "Calibri", "Calibri, Carlito, sans-serif"],
+  ["trebuchet", "Trebuchet MS", "'Trebuchet MS', sans-serif"],
+  ["georgia", "Georgia", "Georgia, serif"],
+  ["times", "Times New Roman", "'Times New Roman', Times, serif"],
+  ["courier", "Courier New", "'Courier New', Courier, monospace"],
+  ["comic", "Comic Sans MS", "'Comic Sans MS', 'Comic Neue', cursive"],
+  ["dejavu", "DejaVu Sans", "'DejaVu Sans', Arial, sans-serif"],
+  ["noto", "Noto Sans", "'Noto Sans', 'Segoe UI', sans-serif"],
+];
+const fontCss = (id: string) => FONTS.find(([f]) => f === id)?.[2] ?? "Arial, sans-serif";
+const COLOR_PRESETS = ["#ffffff", "#000000", "#a3e635", "#facc15", "#f87171", "#38bdf8", "#e879f9", "#fb923c"];
+
+function newLayer(): TextLayer {
+  return {
+    id: Math.random().toString(36).slice(2, 10),
+    text: "Your text",
+    fontFamily: "arial",
+    sizePct: 6,
+    color: "#ffffff",
+    bold: true,
+    italic: false,
+    outlineColor: "#000000",
+    outlineWidth: 3,
+    bgEnabled: false,
+    bgColor: "#000000",
+    bgOpacity: 0.45,
+    xPct: 50,
+    yPct: 82,
+    align: "center",
+    startS: 0,
+    endS: null,
+    fade: false,
+  };
+}
+
+/** Output-timeline time for layer visibility (trim + speed applied). */
+function layerOpacity(layer: TextLayer, outNow: number, outDuration: number): number {
+  const end = layer.endS ?? outDuration;
+  if (outNow < layer.startS || outNow > end) return 0;
+  if (!layer.fade) return 1;
+  const d = Math.min(0.5, (end - layer.startS) / 2);
+  if (d <= 0) return 1;
+  if (outNow < layer.startS + d) return (outNow - layer.startS) / d;
+  if (outNow > end - d) return Math.max(0, (end - outNow) / d);
+  return 1;
+}
 
 const CROP_PRESETS: [VideoEditSettings["cropPreset"], string][] = [
   ["original", "Original"],
@@ -98,7 +155,11 @@ export default function VideoEditPanel({ draft, visible = true, onDraftChange, o
   const [loopTrim, setLoopTrim] = useState(true);
   const [showEdited, setShowEdited] = useState(false);
   const [rendering, setRendering] = useState<number | null>(null);
+  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+  const [frameSize, setFrameSize] = useState({ w: 0, h: 0 });
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const loopRef = useRef(loopTrim);
@@ -129,6 +190,18 @@ export default function VideoEditPanel({ draft, visible = true, onDraftChange, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft.id]);
 
+  // Track preview frame size so text overlays scale like the render.
+  useEffect(() => {
+    const el = frameRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      setFrameSize({ w: el.clientWidth, h: el.clientHeight });
+    });
+    ro.observe(el);
+    setFrameSize({ w: el.clientWidth, h: el.clientHeight });
+    return () => ro.disconnect();
+  }, [info]);
+
   // Pause preview when its tab is hidden (component stays mounted).
   useEffect(() => {
     if (!visible) videoRef.current?.pause();
@@ -155,6 +228,52 @@ export default function VideoEditPanel({ draft, visible = true, onDraftChange, o
 
   function patch(p: Partial<VideoEditSettings>) {
     setSettings((s) => ({ ...s, ...p }));
+  }
+
+  const layers = settings.textLayers ?? [];
+  const selectedLayer = layers.find((l) => l.id === selectedLayerId) ?? null;
+  function patchLayer(id: string, p: Partial<TextLayer>) {
+    setSettings((s) => ({
+      ...s,
+      textLayers: (s.textLayers ?? []).map((l) => (l.id === id ? { ...l, ...p } : l)),
+    }));
+  }
+  function addLayer() {
+    const layer = newLayer();
+    // Stack new layers slightly above the previous one.
+    layer.yPct = Math.max(12, 82 - layers.length * 12);
+    patch({ textLayers: [...layers, layer] });
+    setSelectedLayerId(layer.id);
+  }
+  function moveLayer(id: string, dir: -1 | 1) {
+    const idx = layers.findIndex((l) => l.id === id);
+    const next = idx + dir;
+    if (idx < 0 || next < 0 || next >= layers.length) return;
+    const copy = [...layers];
+    [copy[idx], copy[next]] = [copy[next], copy[idx]];
+    patch({ textLayers: copy });
+  }
+  function dragLayer(e: ReactPointerEvent, layer: TextLayer) {
+    e.preventDefault();
+    e.stopPropagation();
+    setSelectedLayerId(layer.id);
+    const stage = stageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const move = (ev: PointerEvent) => {
+      const x = ((ev.clientX - rect.left) / rect.width) * 100;
+      const y = ((ev.clientY - rect.top) / rect.height) * 100;
+      patchLayer(layer.id, {
+        xPct: Math.round(Math.max(0, Math.min(100, x)) * 10) / 10,
+        yPct: Math.round(Math.max(0, Math.min(100, y)) * 10) / 10,
+      });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
   }
 
   function seek(t: number) {
@@ -299,6 +418,7 @@ export default function VideoEditPanel({ draft, visible = true, onDraftChange, o
           )}
           <div className="ve-stage">
             <div
+              ref={frameRef}
               className="ve-frame"
               style={{
                 aspectRatio: info.width && info.height ? `${info.width} / ${info.height}` : "16 / 9",
@@ -335,6 +455,52 @@ export default function VideoEditPanel({ draft, visible = true, onDraftChange, o
                     top: `${overlay.top}%`, bottom: `${overlay.bottom}%`,
                   }}
                 />
+              )}
+              {!showEdited && layers.length > 0 && (
+                <div
+                  ref={stageRef}
+                  className="ve-text-stage"
+                  style={overlay ? {
+                    left: `${overlay.left}%`, right: `${overlay.right}%`,
+                    top: `${overlay.top}%`, bottom: `${overlay.bottom}%`,
+                  } : undefined}
+                >
+                  {layers.map((layer) => {
+                    const stageH = frameSize.h * (overlay ? 1 - (overlay.top + overlay.bottom) / 100 : 1);
+                    const outNow = (now - settings.trimStartS) / settings.speed;
+                    const opacity = layerOpacity(layer, outNow, outDuration);
+                    const fontPx = Math.max(8, (layer.sizePct / 100) * stageH);
+                    const outlinePx = (layer.outlineWidth * stageH) / 1080;
+                    return (
+                      <div
+                        key={layer.id}
+                        className={`ve-text-layer${layer.id === selectedLayerId ? " selected" : ""}`}
+                        style={{
+                          left: `${layer.xPct}%`,
+                          top: `${layer.yPct}%`,
+                          fontFamily: fontCss(layer.fontFamily),
+                          fontSize: fontPx,
+                          fontWeight: layer.bold ? 700 : 400,
+                          fontStyle: layer.italic ? "italic" : "normal",
+                          color: layer.color,
+                          textAlign: layer.align,
+                          opacity,
+                          background: layer.bgEnabled
+                            ? `color-mix(in srgb, ${layer.bgColor} ${Math.round(layer.bgOpacity * 100)}%, transparent)`
+                            : undefined,
+                          padding: layer.bgEnabled ? `${fontPx * 0.28}px ${fontPx * 0.4}px` : undefined,
+                          textShadow: outlinePx > 0.2
+                            ? `${outlinePx}px 0 0 ${layer.outlineColor}, ${-outlinePx}px 0 0 ${layer.outlineColor}, 0 ${outlinePx}px 0 ${layer.outlineColor}, 0 ${-outlinePx}px 0 ${layer.outlineColor}`
+                            : undefined,
+                        }}
+                        onPointerDown={(e) => dragLayer(e, layer)}
+                        title="Drag to position"
+                      >
+                        {layer.text || " "}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
               {draft.editedPath && (
                 <span className={`ve-badge${showEdited ? " edited" : ""}`}>
@@ -513,6 +679,185 @@ export default function VideoEditPanel({ draft, visible = true, onDraftChange, o
               </div>
             </section>
           </div>
+
+          <section className="ve-group ve-text-group">
+            <h4><IconType size={14} /> Text overlays</h4>
+            {layers.length === 0 ? (
+              <p className="field-hint" style={{ margin: "0 0 10px" }}>
+                Burn text into the video — product name, price, "link in
+                comments". Drag it on the preview to position.
+              </p>
+            ) : (
+              <div className="ve-layer-list">
+                {layers.map((layer, i) => (
+                  <div
+                    key={layer.id}
+                    className={`ve-layer-row${layer.id === selectedLayerId ? " active" : ""}`}
+                    onClick={() => setSelectedLayerId(layer.id)}
+                  >
+                    <span className="ve-layer-name" style={{ fontFamily: fontCss(layer.fontFamily), color: layer.color }}>
+                      {layer.text.split("\n")[0] || "(empty)"}
+                    </span>
+                    <span className="ve-layer-actions" onClick={(e) => e.stopPropagation()}>
+                      <button type="button" className="ghost" title="Move up (renders below later layers)"
+                        disabled={i === 0} onClick={() => moveLayer(layer.id, -1)}>↑</button>
+                      <button type="button" className="ghost" title="Move down (renders on top)"
+                        disabled={i === layers.length - 1} onClick={() => moveLayer(layer.id, 1)}>↓</button>
+                      <button type="button" className="ghost" title="Duplicate layer"
+                        onClick={() => {
+                          const copy = { ...layer, id: Math.random().toString(36).slice(2, 10), yPct: Math.min(95, layer.yPct + 8) };
+                          patch({ textLayers: [...layers, copy] });
+                          setSelectedLayerId(copy.id);
+                        }}>
+                        <IconCopy size={13} />
+                      </button>
+                      <button type="button" className="ghost danger" title="Delete layer"
+                        onClick={() => {
+                          patch({ textLayers: layers.filter((l) => l.id !== layer.id) });
+                          if (selectedLayerId === layer.id) setSelectedLayerId(null);
+                        }}>
+                        <IconTrash size={13} />
+                      </button>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <button type="button" onClick={addLayer}>
+              <IconPlus size={14} /> Add text
+            </button>
+
+            {selectedLayer && (
+              <div className="ve-layer-editor">
+                <label className="field">
+                  <span className="field-head">Text</span>
+                  <textarea rows={2} value={selectedLayer.text}
+                    placeholder="Text burned into the video…"
+                    onChange={(e) => patchLayer(selectedLayer.id, { text: e.target.value })} />
+                </label>
+                <div className="ve-layer-grid">
+                  <label className="field">
+                    <span className="field-head">Font</span>
+                    <select value={selectedLayer.fontFamily}
+                      style={{ fontFamily: fontCss(selectedLayer.fontFamily) }}
+                      onChange={(e) => patchLayer(selectedLayer.id, { fontFamily: e.target.value })}>
+                      {FONTS.map(([id, label, css]) => (
+                        <option key={id} value={id} style={{ fontFamily: css }}>{label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="field">
+                    <span className="field-head">Style</span>
+                    <div className="ve-chips" style={{ marginBottom: 0 }}>
+                      <button type="button" className={`preset-chip${selectedLayer.bold ? " active" : ""}`}
+                        style={{ fontWeight: 800 }}
+                        onClick={() => patchLayer(selectedLayer.id, { bold: !selectedLayer.bold })}>B</button>
+                      <button type="button" className={`preset-chip${selectedLayer.italic ? " active" : ""}`}
+                        style={{ fontStyle: "italic" }}
+                        onClick={() => patchLayer(selectedLayer.id, { italic: !selectedLayer.italic })}>I</button>
+                      {(["left", "center", "right"] as const).map((a) => (
+                        <button key={a} type="button"
+                          className={`preset-chip${selectedLayer.align === a ? " active" : ""}`}
+                          onClick={() => patchLayer(selectedLayer.id, { align: a })}>
+                          {a === "left" ? "⇤" : a === "center" ? "↔" : "⇥"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <Slider label="Size" value={selectedLayer.sizePct} min={2} max={20} step={0.25}
+                  display={`${selectedLayer.sizePct.toFixed(2).replace(/\.?0+$/, "")}% of height`}
+                  onChange={(v) => patchLayer(selectedLayer.id, { sizePct: v })} />
+                <div className="ve-layer-grid">
+                  <div className="field">
+                    <span className="field-head">Text colour</span>
+                    <div className="ve-color-row">
+                      <input type="color" value={selectedLayer.color}
+                        onChange={(e) => patchLayer(selectedLayer.id, { color: e.target.value })}
+                        aria-label="Text colour" />
+                      {COLOR_PRESETS.map((c) => (
+                        <button key={c} type="button" className="ve-swatch" title={c}
+                          style={{ background: c }}
+                          onClick={() => patchLayer(selectedLayer.id, { color: c })} />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="field">
+                    <span className="field-head">Outline colour</span>
+                    <div className="ve-color-row">
+                      <input type="color" value={selectedLayer.outlineColor}
+                        onChange={(e) => patchLayer(selectedLayer.id, { outlineColor: e.target.value })}
+                        aria-label="Outline colour" />
+                      {COLOR_PRESETS.map((c) => (
+                        <button key={c} type="button" className="ve-swatch" title={c}
+                          style={{ background: c }}
+                          onClick={() => patchLayer(selectedLayer.id, { outlineColor: c })} />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <Slider label="Outline width" value={selectedLayer.outlineWidth} min={0} max={12} step={0.5}
+                  display={selectedLayer.outlineWidth === 0 ? "off" : `${selectedLayer.outlineWidth}px`}
+                  onChange={(v) => patchLayer(selectedLayer.id, { outlineWidth: v })} />
+                <div className="ve-row" style={{ marginTop: 0, marginBottom: 10 }}>
+                  <label className="check ve-check">
+                    <input type="checkbox" className="checkbox" checked={selectedLayer.bgEnabled}
+                      onChange={(e) => patchLayer(selectedLayer.id, { bgEnabled: e.target.checked })} />
+                    Background box
+                  </label>
+                  {selectedLayer.bgEnabled && (
+                    <input type="color" value={selectedLayer.bgColor}
+                      onChange={(e) => patchLayer(selectedLayer.id, { bgColor: e.target.value })}
+                      aria-label="Background colour" />
+                  )}
+                </div>
+                {selectedLayer.bgEnabled && (
+                  <Slider label="Box opacity" value={selectedLayer.bgOpacity} min={0.1} max={1} step={0.05}
+                    display={`${Math.round(selectedLayer.bgOpacity * 100)}%`}
+                    onChange={(v) => patchLayer(selectedLayer.id, { bgOpacity: v })} />
+                )}
+                <div className="ve-layer-grid">
+                  <Slider label="Position X" value={selectedLayer.xPct} min={0} max={100} step={0.5}
+                    display={`${selectedLayer.xPct}%`}
+                    onChange={(v) => patchLayer(selectedLayer.id, { xPct: v })} />
+                  <Slider label="Position Y" value={selectedLayer.yPct} min={0} max={100} step={0.5}
+                    display={`${selectedLayer.yPct}%`}
+                    onChange={(v) => patchLayer(selectedLayer.id, { yPct: v })} />
+                </div>
+                <div className="ve-row ve-time-inputs">
+                  <label>Show from
+                    <input
+                      key={`ls-${selectedLayer.id}-${selectedLayer.startS}`}
+                      defaultValue={fmtTime(selectedLayer.startS)}
+                      onBlur={(e) => {
+                        const v = parseTime(e.target.value);
+                        if (v !== null) patchLayer(selectedLayer.id, { startS: Math.max(0, v) });
+                      }}
+                      aria-label="Text start (m:ss.s into clip)"
+                    />
+                  </label>
+                  <label>Until
+                    <input
+                      key={`le-${selectedLayer.id}-${selectedLayer.endS ?? "end"}`}
+                      defaultValue={selectedLayer.endS === null ? "" : fmtTime(selectedLayer.endS)}
+                      placeholder="end"
+                      onBlur={(e) => {
+                        const v = parseTime(e.target.value);
+                        patchLayer(selectedLayer.id, { endS: v === null ? null : Math.max(v, selectedLayer.startS + 0.1) });
+                      }}
+                      aria-label="Text end (blank = whole clip)"
+                    />
+                  </label>
+                  <label className="check ve-check">
+                    <input type="checkbox" className="checkbox" checked={selectedLayer.fade}
+                      onChange={(e) => patchLayer(selectedLayer.id, { fade: e.target.checked })} />
+                    Fade in/out
+                  </label>
+                  <span className="field-hint">Times are into the trimmed clip; blank end = whole video.</span>
+                </div>
+              </div>
+            )}
+          </section>
 
           {rendering !== null && (
             <div className="ve-render" role="status">

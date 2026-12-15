@@ -8,7 +8,8 @@ use tauri::{Emitter, State};
 fn queue_row(conn: &rusqlite::Connection, id: i64) -> Result<QueueItem, String> {
     conn.query_row(
         "SELECT q.id, q.draft_id, d.title, q.scheduled_at, q.status, q.attempts,
-                q.yt_video_id, q.error, q.created_at, q.note
+                q.yt_video_id, q.error, q.created_at, q.note,
+                q.comment_id, q.comment_status, q.comment_error
          FROM upload_queue q JOIN drafts d ON d.id=q.draft_id WHERE q.id=?1",
         [id],
         |r| {
@@ -23,6 +24,9 @@ fn queue_row(conn: &rusqlite::Connection, id: i64) -> Result<QueueItem, String> 
                 error: r.get(7)?,
                 created_at: r.get(8)?,
                 note: r.get(9)?,
+                comment_id: r.get(10)?,
+                comment_status: r.get(11)?,
+                comment_error: r.get(12)?,
             })
         },
     )
@@ -223,6 +227,152 @@ pub fn retry_queue_item(db: State<'_, Db>, queue_id: i64) -> Result<QueueItem, S
     queue_row(&conn, queue_id)
 }
 
+/// Render the auto-comment text for one upload. Returns None when
+/// there is nothing worth posting (no links and no per-draft text).
+/// `{links}` and `{title}` placeholders are substituted; a template
+/// without `{links}` gets the links appended so they are never lost.
+pub fn render_comment(template: &str, override_text: Option<&str>, title: &str, links: &[String]) -> Option<String> {
+    let over = override_text.map(str::trim).filter(|s| !s.is_empty());
+    if links.is_empty() && over.is_none() {
+        return None;
+    }
+    let base = over.unwrap_or(template).trim();
+    if base.is_empty() {
+        return None;
+    }
+    let mut text = base
+        .replace("{links}", &links.join("\n"))
+        .replace("{title}", title);
+    if !links.is_empty() && !base.contains("{links}") {
+        text.push_str("\n");
+        text.push_str(&links.join("\n"));
+    }
+    let text = text.trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+/// Map a commentThreads.insert failure to a human message. The
+/// common one: tokens connected before auto-comments existed lack
+/// the youtube.force-ssl scope.
+pub fn comment_error_message(status: u16, body: &str) -> String {
+    let lower = body.to_lowercase();
+    if lower.contains("insufficient") {
+        return "Reconnect destination to enable auto-comments (the current connection lacks comment permission)".into();
+    }
+    if lower.contains("commentsdisabled") || lower.contains("comments are disabled") {
+        return "Comments are disabled on this video".into();
+    }
+    if lower.contains("quota") {
+        return "YouTube API quota exhausted for today — retry the comment tomorrow".into();
+    }
+    format!("comment failed ({status}): {}", body.chars().take(300).collect::<String>())
+}
+
+/// Post the auto-comment for a finished upload. Non-fatal by design:
+/// outcome is recorded on the queue row, never fails the upload.
+/// Pinning is NOT available in the YouTube API — the UI tells the
+/// user to pin it in Studio. Scheduled (publishAt) videos get the
+/// comment while private; it becomes visible when they publish.
+async fn post_auto_comment(db: &Db, queue_id: i64, yt_video_id: &str) {
+    let prepared: Option<String> = {
+        let conn = match db.0.lock() { Ok(c) => c, Err(_) => return };
+        let enabled = crate::db::get_setting(&conn, "auto_comment_enabled")
+            .map(|v| v != "0")
+            .unwrap_or(true);
+        if !enabled {
+            return;
+        }
+        let template = crate::db::get_setting(&conn, "auto_comment_template")
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "\u{1F6D2} Product link:\n{links}".into());
+        let row = conn.query_row(
+            "SELECT d.title, d.links_json, d.comment_text
+             FROM upload_queue q JOIN drafts d ON d.id=q.draft_id WHERE q.id=?1",
+            [queue_id],
+            |r| {
+                let links_json: String = r.get(1)?;
+                Ok((
+                    r.get::<_, String>(0)?,
+                    serde_json::from_str::<Vec<String>>(&links_json).unwrap_or_default(),
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        );
+        match row {
+            Ok((title, links, over)) => render_comment(&template, over.as_deref(), &title, &links),
+            Err(_) => None,
+        }
+    };
+    let Some(text) = prepared else { return };
+
+    let result: Result<String, String> = async {
+        let access = crate::commands::auth::access_token(db).await?;
+        let resp = reqwest::Client::new()
+            .post("https://www.googleapis.com/youtube/v3/commentThreads?part=snippet")
+            .bearer_auth(&access)
+            .json(&serde_json::json!({
+                "snippet": {
+                    "videoId": yt_video_id,
+                    "topLevelComment": { "snippet": { "textOriginal": text } }
+                }
+            }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        let body: serde_json::Value = resp.json().await.unwrap_or_default();
+        if status >= 300 {
+            return Err(comment_error_message(status, &body.to_string()));
+        }
+        body["id"].as_str().map(|s| s.to_string())
+            .ok_or_else(|| "comment posted but YouTube returned no comment id".into())
+    }
+    .await;
+
+    if let Ok(conn) = db.0.lock() {
+        match result {
+            Ok(comment_id) => {
+                let _ = conn.execute(
+                    "UPDATE upload_queue SET comment_id=?1, comment_status='posted', comment_error=NULL WHERE id=?2",
+                    params![comment_id, queue_id],
+                );
+            }
+            Err(e) => {
+                let _ = conn.execute(
+                    "UPDATE upload_queue SET comment_status='failed', comment_error=?1 WHERE id=?2",
+                    params![e, queue_id],
+                );
+            }
+        }
+    }
+}
+
+/// Retry a failed (or never-attempted) auto-comment for an uploaded
+/// queue item. Refuses when one already posted — no duplicates.
+#[tauri::command]
+pub async fn retry_queue_comment(db: State<'_, Db>, queue_id: i64) -> Result<QueueItem, String> {
+    let yt_video_id: String = {
+        let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+        let (yt, status, comment_status): (Option<String>, String, Option<String>) = conn
+            .query_row(
+                "SELECT yt_video_id, status, comment_status FROM upload_queue WHERE id=?1",
+                [queue_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        if comment_status.as_deref() == Some("posted") {
+            return Err("comment already posted — pin it in YouTube Studio".into());
+        }
+        match (status.as_str(), yt) {
+            ("done", Some(id)) => id,
+            _ => return Err("video is not uploaded yet".into()),
+        }
+    };
+    post_auto_comment(&db, queue_id, &yt_video_id).await;
+    let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    queue_row(&conn, queue_id)
+}
+
 /// Background worker: every 30s, upload queued items while respecting
 /// the per-day pacing cap. Scheduling is YouTube-native: a scheduled
 /// item uploads immediately as private with publishAt set, and YouTube
@@ -402,6 +552,9 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
                  WHERE id=(SELECT video_id FROM drafts WHERE id=?1)",
                 [job.draft_id],
             );
+            drop(conn);
+            // Product-links comment (non-fatal; recorded on the row).
+            post_auto_comment(db, queue_id, &yt_id).await;
         }
         Err(e) => {
             // Byte counts unknown here (upload_draft owns them); zeros tell
@@ -430,4 +583,55 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod comment_tests {
+    use super::{comment_error_message, render_comment};
+
+    #[test]
+    fn renders_links_into_template() {
+        let links = vec!["https://amzn.to/a".into(), "https://amzn.to/b".into()];
+        assert_eq!(
+            render_comment("🛒 Product link:\n{links}", None, "Gel review", &links).as_deref(),
+            Some("🛒 Product link:\nhttps://amzn.to/a\nhttps://amzn.to/b"),
+        );
+    }
+
+    #[test]
+    fn appends_links_when_template_has_no_placeholder() {
+        let links = vec!["https://amzn.to/a".into()];
+        assert_eq!(
+            render_comment("Buy it here 👇", None, "T", &links).as_deref(),
+            Some("Buy it here 👇\nhttps://amzn.to/a"),
+        );
+    }
+
+    #[test]
+    fn override_wins_and_works_without_links() {
+        assert_eq!(
+            render_comment("tpl {links}", Some("My custom comment"), "T", &[]).as_deref(),
+            Some("My custom comment"),
+        );
+        assert_eq!(
+            render_comment("tpl {links}", Some("  "), "T", &[]),
+            None,
+        );
+    }
+
+    #[test]
+    fn nothing_to_post_without_links_or_override() {
+        assert_eq!(render_comment("🛒 {links}", None, "T", &[]), None);
+    }
+
+    #[test]
+    fn title_placeholder_and_scope_error() {
+        let links = vec!["https://x.co/1".into()];
+        assert_eq!(
+            render_comment("{title}: {links}", None, "Gel", &links).as_deref(),
+            Some("Gel: https://x.co/1"),
+        );
+        let msg = comment_error_message(403, "{\"error\":{\"errors\":[{\"reason\":\"insufficientPermissions\"}]}}");
+        assert!(msg.contains("Reconnect destination"), "{msg}");
+    }
 }

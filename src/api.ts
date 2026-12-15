@@ -60,6 +60,7 @@ export const api = {
   postNow: (draftId: number) => call<QueueItem>("post_now", { draftId }),
   removeQueueItem: (queueId: number) => call<void>("remove_queue_item", { queueId }),
   retryQueueItem: (queueId: number) => call<QueueItem>("retry_queue_item", { queueId }),
+  retryQueueComment: (queueId: number) => call<QueueItem>("retry_queue_comment", { queueId }),
   reorderQueue: (ids: number[]) => call<void>("reorder_queue", { ids }),
   bulkEnqueueDrafts: (items: BulkEnqueueItem[]) =>
     call<BulkEnqueueResult>("bulk_enqueue_drafts", { items }),

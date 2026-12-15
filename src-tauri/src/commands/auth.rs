@@ -1,4 +1,4 @@
-use crate::db::{get_setting, Db};
+use crate::db::{get_setting, set_setting, Db};
 use crate::models::Destination;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::RngCore;
@@ -94,7 +94,7 @@ pub async fn connect_destination(
         urlencoding::encode(&client_id),
         urlencoding::encode(&redirect_uri),
         urlencoding::encode(
-            "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"
+            "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.force-ssl"
         ),
         challenge,
         state,
@@ -165,6 +165,12 @@ pub async fn connect_destination(
         .as_str()
         .ok_or_else(|| format!("no refresh token returned: {tokens}"))?;
     store_refresh_token(refresh)?;
+    // Record what Google actually granted so the UI can warn when an
+    // older connection lacks youtube.force-ssl (auto-comments).
+    if let Ok(conn) = db.0.lock() {
+        let scopes = tokens["scope"].as_str().unwrap_or_default();
+        let _ = set_setting(&conn, "oauth_scopes", scopes);
+    }
     let access = tokens["access_token"].as_str().unwrap_or_default();
 
     let channel: serde_json::Value = reqwest::Client::new()
@@ -261,5 +267,6 @@ pub fn disconnect_destination(db: State<'_, Db>) -> Result<(), String> {
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
     conn.execute("DELETE FROM destination WHERE id=1", [])
         .map_err(|e| e.to_string())?;
+    let _ = set_setting(&conn, "oauth_scopes", "");
     Ok(())
 }

@@ -52,6 +52,34 @@ export interface Draft {
   editJson: string | null;
   /** Rendered edited file; uploads use it instead of the original. */
   editedPath: string | null;
+  /** Per-draft auto-comment override; null/empty = Settings template. */
+  commentText: string | null;
+}
+
+export interface TextLayer {
+  id: string;
+  text: string;
+  /** Font family id resolved from OS fonts at render (arial, impact, …). */
+  fontFamily: string;
+  /** Font size as % of output height. */
+  sizePct: number;
+  color: string;
+  bold: boolean;
+  italic: boolean;
+  outlineColor: string;
+  /** Outline width px at 1080p reference (0 = none). */
+  outlineWidth: number;
+  bgEnabled: boolean;
+  bgColor: string;
+  bgOpacity: number;
+  /** Center of the text block, % of output frame. */
+  xPct: number;
+  yPct: number;
+  align: "left" | "center" | "right";
+  /** Output-timeline seconds (0 = start of trimmed clip). */
+  startS: number;
+  endS: number | null;
+  fade: boolean;
 }
 
 export interface VideoEditSettings {
@@ -72,6 +100,7 @@ export interface VideoEditSettings {
   saturation: number;
   fadeIn: boolean;
   fadeOut: boolean;
+  textLayers: TextLayer[];
 }
 
 export interface DraftMediaInfo {
@@ -111,6 +140,10 @@ export interface QueueItem {
   error: string | null;
   createdAt: string;
   note: string | null;
+  commentId: string | null;
+  /** null = not attempted/skipped; pinning is manual (not in the API). */
+  commentStatus: "posted" | "failed" | null;
+  commentError: string | null;
 }
 
 export interface BulkEnqueueItem {
@@ -146,6 +179,10 @@ export interface Destination {
 export interface Settings {
   uploadsPerDay: number;
   downloadQuality: "h264" | "best";
+  autoCommentEnabled: boolean;
+  autoCommentTemplate: string;
+  /** Connected token has youtube.force-ssl (can post comments). */
+  commentScopeGranted: boolean;
   oauthClientId: string;
   oauthClientSecret: string;
 }

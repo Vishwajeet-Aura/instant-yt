@@ -502,6 +502,16 @@ export default function Editor() {
                       Appended on upload only if not already in the description.
                     </span>
                   </label>
+                  <label className="field">
+                    <span className="field-head">Auto-comment (optional override)</span>
+                    <textarea rows={2} value={active.commentText ?? ""}
+                      placeholder={"Leave empty to use the Settings template with these links"}
+                      onChange={(e) => patch({ commentText: e.target.value || null })} />
+                    <span className="field-hint">
+                      Posted as a comment right after upload (pin it in Studio —
+                      the API can't pin). {"{links}"} and {"{title}"} placeholders work here too.
+                    </span>
+                  </label>
                   <label className="field" style={{ marginBottom: 0 }}>
                     <span className="field-head">Tags
                       <span className={tagsLen > 500 ? "count over" : "count"}>{tagsLen} / 500</span>

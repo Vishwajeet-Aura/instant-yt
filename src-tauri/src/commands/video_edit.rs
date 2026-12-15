@@ -10,7 +10,7 @@ use crate::db::Db;
 use crate::models::{Draft, DraftMediaInfo, VideoEditProgress};
 use crate::sidecar::sidecar_path;
 use rusqlite::params;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::process::Stdio;
 use tauri::{Emitter, Manager, State};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -40,6 +40,66 @@ pub struct EditSettings {
     pub saturation: f64,
     pub fade_in: bool,
     pub fade_out: bool,
+    /// Text overlays burned in at render (drawtext). Absent in
+    /// settings saved before this feature — defaults to none.
+    pub text_layers: Vec<TextLayer>,
+}
+
+/// One text overlay. Position is the CENTER of the text block as
+/// % of the output frame; size is % of output height, so a layer
+/// looks the same at any resolution. Times are output-timeline
+/// seconds (0 = start of the trimmed clip, after speed).
+#[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TextLayer {
+    pub id: String,
+    pub text: String,
+    /// Font family id (see font_candidates): arial, verdana, ...
+    pub font_family: String,
+    pub size_pct: f64,
+    /// #RRGGBB
+    pub color: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub outline_color: String,
+    /// Outline width in px at 1080p reference height (0 = none).
+    pub outline_width: f64,
+    pub bg_enabled: bool,
+    pub bg_color: String,
+    pub bg_opacity: f64,
+    pub x_pct: f64,
+    pub y_pct: f64,
+    /// "left" | "center" | "right" (multi-line alignment)
+    pub align: String,
+    pub start_s: f64,
+    /// None = until the end of the clip.
+    pub end_s: Option<f64>,
+    pub fade: bool,
+}
+
+impl Default for TextLayer {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            text: String::new(),
+            font_family: "arial".into(),
+            size_pct: 6.0,
+            color: "#ffffff".into(),
+            bold: true,
+            italic: false,
+            outline_color: "#000000".into(),
+            outline_width: 3.0,
+            bg_enabled: false,
+            bg_color: "#000000".into(),
+            bg_opacity: 0.45,
+            x_pct: 50.0,
+            y_pct: 82.0,
+            align: "center".into(),
+            start_s: 0.0,
+            end_s: None,
+            fade: false,
+        }
+    }
 }
 
 impl Default for EditSettings {
@@ -62,6 +122,7 @@ impl Default for EditSettings {
             saturation: 1.0,
             fade_in: false,
             fade_out: false,
+            text_layers: Vec::new(),
         }
     }
 }
@@ -72,12 +133,207 @@ fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
     if v.is_nan() { lo } else { v.max(lo).min(hi) }
 }
 
+/// Font files for a family id: [regular, bold, italic, bold-italic]
+/// file names per platform. Fonts are resolved from the OS at render
+/// time (Windows ships all of these; Linux/macOS fall back to metric
+/// cousins) — no font binaries are bundled in the repo.
+fn font_file_names(family: &str) -> ([&'static str; 4], [&'static str; 4]) {
+    // (windows/mac-supplemental names, linux names)
+    match family {
+        "verdana" => (["verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf"],
+                      ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf"]),
+        "tahoma" => (["tahoma.ttf", "tahomabd.ttf", "tahoma.ttf", "tahomabd.ttf"],
+                     ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf"]),
+        "georgia" => (["georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf"],
+                      ["DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSerif-Italic.ttf", "DejaVuSerif-BoldItalic.ttf"]),
+        "times" => (["times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"],
+                    ["LiberationSerif-Regular.ttf", "LiberationSerif-Bold.ttf", "LiberationSerif-Italic.ttf", "LiberationSerif-BoldItalic.ttf"]),
+        "courier" => (["cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"],
+                      ["LiberationMono-Regular.ttf", "LiberationMono-Bold.ttf", "LiberationMono-Italic.ttf", "LiberationMono-BoldItalic.ttf"]),
+        "impact" => (["impact.ttf", "impact.ttf", "impact.ttf", "impact.ttf"],
+                     ["DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf"]),
+        "comic" => (["comic.ttf", "comicbd.ttf", "comic.ttf", "comicbd.ttf"],
+                    ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf"]),
+        "segoe" => (["segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"],
+                    ["NotoSans-Regular.ttf", "NotoSans-Bold.ttf", "NotoSans-Italic.ttf", "NotoSans-BoldItalic.ttf"]),
+        "trebuchet" => (["trebuc.ttf", "trebucbd.ttf", "trebucit.ttf", "trebucbi.ttf"],
+                        ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf"]),
+        "calibri" => (["calibri.ttf", "calibrib.ttf", "calibrii.ttf", "calibriz.ttf"],
+                      ["Carlito-Regular.ttf", "Carlito-Bold.ttf", "Carlito-Italic.ttf", "Carlito-BoldItalic.ttf"]),
+        "arial-black" => (["ariblk.ttf", "ariblk.ttf", "ariblk.ttf", "ariblk.ttf"],
+                          ["DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf"]),
+        "dejavu" => (["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"],
+                     ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf"]),
+        "noto" => (["segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"],
+                   ["NotoSans-Regular.ttf", "NotoSans-Bold.ttf", "NotoSans-Italic.ttf", "NotoSans-BoldItalic.ttf"]),
+        // "arial" and anything unknown
+        _ => (["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"],
+              ["LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf", "LiberationSans-Italic.ttf", "LiberationSans-BoldItalic.ttf"]),
+    }
+}
+
+/// Candidate absolute paths for a layer's font, best first.
+pub fn font_candidates(family: &str, bold: bool, italic: bool) -> Vec<std::path::PathBuf> {
+    let idx = match (bold, italic) {
+        (true, true) => 3,
+        (true, false) => 1,
+        (false, true) => 2,
+        (false, false) => 0,
+    };
+    let (win_names, linux_names) = font_file_names(family);
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    // Exact style first, then regular of the same family as fallback.
+    for i in [idx, 0] {
+        out.push(std::path::PathBuf::from(&windir).join("Fonts").join(win_names[i]));
+        out.push(std::path::PathBuf::from("/System/Library/Fonts/Supplemental").join(win_names[i]));
+        out.push(std::path::PathBuf::from("/Library/Fonts").join(win_names[i]));
+        for dir in [
+            "/usr/share/fonts/truetype/dejavu",
+            "/usr/share/fonts/truetype/liberation",
+            "/usr/share/fonts/truetype/noto",
+            "/usr/share/fonts/truetype/crosextra",
+            "/usr/share/fonts",
+        ] {
+            out.push(std::path::PathBuf::from(dir).join(linux_names[i]));
+        }
+    }
+    out.dedup();
+    out
+}
+
+pub fn resolve_font(layer: &TextLayer) -> Result<std::path::PathBuf, String> {
+    font_candidates(&layer.font_family, layer.bold, layer.italic)
+        .into_iter()
+        .find(|p| p.exists())
+        .ok_or_else(|| format!(
+            "font '{}' not found on this system — pick another font for the text layer",
+            layer.font_family
+        ))
+}
+
+/// Escape a file path for use inside an ffmpeg filtergraph argument
+/// (Windows drive colons and backslashes are the classic trap).
+pub fn escape_filter_path(path: &str) -> String {
+    path.replace('\\', "/")
+        .replace(':', "\\:")
+        .replace('\'', "\\'")
+}
+
+fn hex_color(s: &str, fallback: &str) -> String {
+    let t = s.trim().trim_start_matches('#');
+    if t.len() == 6 && t.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("0x{}", t.to_uppercase())
+    } else {
+        fallback.into()
+    }
+}
+
+/// Output frame size after crop + rotate (even dims), for scaling
+/// text size/outline to the real render height.
+pub fn output_dims(s: &EditSettings, src_w: i64, src_h: i64) -> (i64, i64) {
+    let (mut w, mut h) = (src_w.max(2), src_h.max(2));
+    match s.crop_preset.as_str() {
+        "9:16" | "1:1" | "4:5" | "16:9" => {
+            let r = match s.crop_preset.as_str() {
+                "9:16" => 9.0 / 16.0,
+                "1:1" => 1.0,
+                "4:5" => 4.0 / 5.0,
+                _ => 16.0 / 9.0,
+            };
+            w = ((src_w as f64).min(src_h as f64 * r) / 2.0).trunc() as i64 * 2;
+            h = ((src_h as f64).min(src_w as f64 / r) / 2.0).trunc() as i64 * 2;
+        }
+        "free" => {
+            let l = clamp(s.crop_left_pct, 0.0, 45.0);
+            let r = clamp(s.crop_right_pct, 0.0, 45.0);
+            let t = clamp(s.crop_top_pct, 0.0, 45.0);
+            let b = clamp(s.crop_bottom_pct, 0.0, 45.0);
+            w = (src_w as f64 * (100.0 - l - r) / 100.0 / 2.0).trunc() as i64 * 2;
+            h = (src_h as f64 * (100.0 - t - b) / 100.0 / 2.0).trunc() as i64 * 2;
+        }
+        _ => {}
+    }
+    if matches!(((s.rotate_deg % 360) + 360) % 360, 90 | 270) {
+        std::mem::swap(&mut w, &mut h);
+    }
+    (w.max(2), h.max(2))
+}
+
+/// One drawtext filter for a layer. Text itself lives in a textfile
+/// (expansion=none) so user text needs zero escaping. Pure.
+pub fn build_drawtext(
+    layer: &TextLayer,
+    fontfile: &str,
+    textfile: &str,
+    output_height: i64,
+    out_duration_s: f64,
+) -> String {
+    let h = output_height.max(2) as f64;
+    let fontsize = (clamp(layer.size_pct, 1.0, 40.0) / 100.0 * h).round().max(8.0);
+    let borderw = (clamp(layer.outline_width, 0.0, 30.0) * h / 1080.0).round();
+    let x = clamp(layer.x_pct, 0.0, 100.0) / 100.0;
+    let y = clamp(layer.y_pct, 0.0, 100.0) / 100.0;
+    let start = clamp(layer.start_s, 0.0, out_duration_s.max(0.0));
+    let end = layer
+        .end_s
+        .map(|e| clamp(e, start + 0.1, out_duration_s.max(start + 0.1)))
+        .unwrap_or(out_duration_s.max(start + 0.1));
+    let align = match layer.align.as_str() {
+        "left" => "left",
+        "right" => "right",
+        _ => "center",
+    };
+    let mut f = format!(
+        "drawtext=fontfile='{}':textfile='{}':expansion=none:fontsize={:.0}:fontcolor={}:text_align={}:x='w*{:.4}-text_w/2':y='h*{:.4}-text_h/2'",
+        escape_filter_path(fontfile),
+        escape_filter_path(textfile),
+        fontsize,
+        hex_color(&layer.color, "0xFFFFFF"),
+        align,
+        x,
+        y,
+    );
+    if borderw >= 1.0 {
+        f.push_str(&format!(
+            ":borderw={:.0}:bordercolor={}",
+            borderw,
+            hex_color(&layer.outline_color, "0x000000")
+        ));
+    }
+    if layer.bg_enabled {
+        f.push_str(&format!(
+            ":box=1:boxcolor={}@{:.2}:boxborderw={:.0}",
+            hex_color(&layer.bg_color, "0x000000"),
+            clamp(layer.bg_opacity, 0.0, 1.0),
+            (fontsize * 0.28).round().max(2.0),
+        ));
+    }
+    if layer.fade {
+        let d = 0.5f64.min((end - start) / 2.0).max(0.05);
+        f.push_str(&format!(
+            ":alpha='if(lt(t,{:.3}),(t-{:.3})/{:.3},if(gt(t,{:.3}),({:.3}-t)/{:.3},1))'",
+            start + d, start, d, end - d, end, d
+        ));
+    }
+    f.push_str(&format!(":enable='between(t,{start:.3},{end:.3})'"));
+    f
+}
+
 /// Pure filtergraph builder (unit-testable): given validated settings,
 /// the source duration and whether it has audio, returns
 /// (video_filter, audio_filter, output_duration_s).
 /// Trim is handled by input seeking (-ss/-t) in the caller, so the
 /// graph itself starts at t=0 of the trimmed region.
-pub fn build_filters(s: &EditSettings, source_duration_s: f64, has_audio: bool) -> (String, Option<String>, f64) {
+/// `text` = resolved layers as (layer, fontfile, textfile) triples;
+/// `output_height` scales font size/outline to the render.
+pub fn build_filters(
+    s: &EditSettings,
+    source_duration_s: f64,
+    has_audio: bool,
+    text: &[(TextLayer, String, String)],
+    output_height: i64,
+) -> (String, Option<String>, f64) {
     let start = clamp(s.trim_start_s, 0.0, source_duration_s.max(0.0));
     let end = s
         .trim_end_s
@@ -153,12 +409,19 @@ pub fn build_filters(s: &EditSettings, source_duration_s: f64, has_audio: bool) 
         fades.push(format!("fade=t=out:st={:.3}:d={FADE_S}", out_s - FADE_S));
     }
 
+    // Guarantee even dimensions for libx264/yuv420p whatever came before.
+    vf.push("scale=trunc(iw/2)*2:trunc(ih/2)*2".into());
     if (speed - 1.0).abs() > 0.001 {
         vf.push(format!("setpts=PTS/{speed:.4}"));
     }
+    // Text overlays on the output timeline (after trim+speed), so
+    // layer start/end are seconds into the finished clip.
+    for (layer, fontfile, textfile) in text {
+        if !layer.text.trim().is_empty() {
+            vf.push(build_drawtext(layer, fontfile, textfile, output_height, out_s));
+        }
+    }
     vf.extend(fades);
-    // Guarantee even dimensions for libx264/yuv420p whatever came before.
-    vf.push("scale=trunc(iw/2)*2:trunc(ih/2)*2".into());
 
     let af = if has_audio {
         let mut chain: Vec<String> = Vec::new();
@@ -628,14 +891,34 @@ pub async fn apply_video_edit(
     if end - start < 0.1 {
         return Err("trim region is too short".into());
     }
-    let (vf, af, out_s) = build_filters(&settings, pr.duration_s, pr.has_audio);
-
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("edited");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    // Resolve text layers: font file from the OS, text into a temp
+    // textfile (drawtext expansion=none — no escaping of user text).
+    let (src_w, src_h) = pr.display_dims();
+    let (_, out_h) = output_dims(&settings, src_w.unwrap_or(1080), src_h.unwrap_or(1080));
+    let mut text_resolved: Vec<(TextLayer, String, String)> = Vec::new();
+    let mut text_files: Vec<std::path::PathBuf> = Vec::new();
+    for (i, layer) in settings.text_layers.iter().enumerate() {
+        if layer.text.trim().is_empty() {
+            continue;
+        }
+        let font = resolve_font(layer)?;
+        let tf = dir.join(format!("draft-{draft_id}-text-{i}.txt"));
+        std::fs::write(&tf, &layer.text).map_err(|e| e.to_string())?;
+        text_files.push(tf.clone());
+        text_resolved.push((
+            layer.clone(),
+            font.to_string_lossy().into_owned(),
+            tf.to_string_lossy().into_owned(),
+        ));
+    }
+    let (vf, af, out_s) = build_filters(&settings, pr.duration_s, pr.has_audio, &text_resolved, out_h);
     // Render to a temp name, then rename over the previous edit so a
     // failed render never destroys the last good one.
     let tmp = dir.join(format!("draft-{draft_id}.rendering.mp4"));
@@ -717,6 +1000,9 @@ pub async fn apply_video_edit(
         Some(task) => task.await.unwrap_or_default(),
         None => String::new(),
     };
+    for tf in &text_files {
+        let _ = std::fs::remove_file(tf);
+    }
     if !status.success() || !tmp.exists() {
         let _ = std::fs::remove_file(&tmp);
         let detail = stderr_text
@@ -771,6 +1057,7 @@ fn settings_json(s: &EditSettings) -> String {
         "saturation": s.saturation,
         "fadeIn": s.fade_in,
         "fadeOut": s.fade_out,
+        "textLayers": serde_json::to_value(&s.text_layers).unwrap_or_else(|_| serde_json::json!([])),
     })
     .to_string()
 }
@@ -812,7 +1099,7 @@ mod tests {
 
     #[test]
     fn default_is_passthrough_with_even_scale() {
-        let (vf, af, out) = build_filters(&EditSettings::default(), 60.0, true);
+        let (vf, af, out) = build_filters(&EditSettings::default(), 60.0, true, &[], 1080);
         assert_eq!(vf, "scale=trunc(iw/2)*2:trunc(ih/2)*2");
         assert_eq!(af.as_deref(), Some("anull"));
         assert_eq!(out, 60.0);
@@ -835,7 +1122,7 @@ mod tests {
             fade_out: true,
             ..Default::default()
         };
-        let (vf, af, out) = build_filters(&s, 60.0, true);
+        let (vf, af, out) = build_filters(&s, 60.0, true, &[], 1080);
         assert_eq!(out, 10.0);
         assert!(vf.contains("crop='trunc(min(iw,ih*0.562500)/2)*2'"));
         assert!(vf.contains("transpose=1,hflip"));
@@ -879,11 +1166,68 @@ mod tests {
     #[test]
     fn no_audio_and_slow_speed() {
         let s = EditSettings { speed: 0.5, muted: true, ..Default::default() };
-        let (_, af, out) = build_filters(&s, 30.0, false);
+        let (_, af, out) = build_filters(&s, 30.0, false, &[], 1080);
         assert!(af.is_none());
         assert_eq!(out, 60.0);
         let s = EditSettings { speed: 0.25, ..Default::default() };
-        let (_, af, _) = build_filters(&s, 30.0, true);
+        let (_, af, _) = build_filters(&s, 30.0, true, &[], 1080);
         assert_eq!(af.as_deref(), Some("atempo=0.5,atempo=0.5000"));
+    }
+
+    #[test]
+    fn drawtext_layer_graph() {
+        let layer = TextLayer {
+            text: "Link in comments!".into(),
+            size_pct: 6.0,
+            color: "#a3e635".into(),
+            outline_width: 3.0,
+            bg_enabled: true,
+            bg_opacity: 0.45,
+            x_pct: 50.0,
+            y_pct: 82.0,
+            start_s: 1.0,
+            end_s: Some(5.0),
+            fade: true,
+            ..Default::default()
+        };
+        let f = build_drawtext(&layer, "C:\\Windows\\Fonts\\arialbd.ttf", "C:\\data\\t.txt", 1920, 10.0);
+        assert!(f.contains("fontfile='C\\:/Windows/Fonts/arialbd.ttf'"), "{f}");
+        assert!(f.contains("textfile='C\\:/data/t.txt'"), "{f}");
+        assert!(f.contains("expansion=none"));
+        assert!(f.contains("fontsize=115"), "{f}"); // 6% of 1920
+        assert!(f.contains("fontcolor=0xA3E635"));
+        assert!(f.contains("borderw=5"), "{f}"); // 3px @1080 -> 5 @1920
+        assert!(f.contains("box=1:boxcolor=0x000000@0.45"));
+        assert!(f.contains("x='w*0.5000-text_w/2'"));
+        assert!(f.contains("y='h*0.8200-text_h/2'"));
+        assert!(f.contains("enable='between(t,1.000,5.000)'"));
+        assert!(f.contains("alpha='if(lt(t,1.500)"), "{f}");
+    }
+
+    #[test]
+    fn text_layers_in_filtergraph_and_old_json() {
+        // Settings JSON saved before text layers existed still parses.
+        let old: EditSettings = serde_json::from_str("{\"trimStartS\":2}").unwrap();
+        assert!(old.text_layers.is_empty());
+        assert_eq!(old.trim_start_s, 2.0);
+        let layer = TextLayer { text: "Hi".into(), ..Default::default() };
+        let s = EditSettings { text_layers: vec![layer.clone()], ..Default::default() };
+        let resolved = vec![(layer, "/fonts/arial.ttf".into(), "/tmp/t.txt".into())];
+        let (vf, _, _) = build_filters(&s, 30.0, true, &resolved, 1080);
+        assert!(vf.contains("drawtext="), "{vf}");
+        // Empty layers are skipped.
+        let empty = TextLayer { text: "  ".into(), ..Default::default() };
+        let resolved = vec![(empty, "/f.ttf".into(), "/tmp/t.txt".into())];
+        let (vf, _, _) = build_filters(&s, 30.0, true, &resolved, 1080);
+        assert!(!vf.contains("drawtext="), "{vf}");
+    }
+
+    #[test]
+    fn output_dims_crop_and_rotate() {
+        let s = EditSettings { crop_preset: "9:16".into(), ..Default::default() };
+        assert_eq!(output_dims(&s, 1920, 1080), (606, 1080));
+        let s = EditSettings { rotate_deg: 90, ..Default::default() };
+        assert_eq!(output_dims(&s, 1920, 1080), (1080, 1920));
+        assert_eq!(escape_filter_path("C:\\a b\\f.ttf"), "C\\:/a b/f.ttf");
     }
 }

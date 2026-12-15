@@ -11,6 +11,15 @@ pub fn get_settings(db: State<'_, Db>) -> Result<Settings, String> {
             .and_then(|v| v.parse().ok())
             .unwrap_or(d.uploads_per_day),
         download_quality: get_setting(&conn, "download_quality").unwrap_or(d.download_quality),
+        auto_comment_enabled: get_setting(&conn, "auto_comment_enabled")
+            .map(|v| v != "0")
+            .unwrap_or(d.auto_comment_enabled),
+        auto_comment_template: get_setting(&conn, "auto_comment_template")
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or(d.auto_comment_template),
+        comment_scope_granted: get_setting(&conn, "oauth_scopes")
+            .map(|v| v.contains("youtube.force-ssl"))
+            .unwrap_or(false),
         oauth_client_id: get_setting(&conn, "oauth_client_id").unwrap_or_default(),
         oauth_client_secret: get_setting(&conn, "oauth_client_secret").unwrap_or_default(),
     })
@@ -21,6 +30,8 @@ pub fn save_settings(db: State<'_, Db>, settings: Settings) -> Result<Settings, 
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
     set_setting(&conn, "uploads_per_day", &settings.uploads_per_day.clamp(1, 100).to_string())?;
     set_setting(&conn, "download_quality", &settings.download_quality)?;
+    set_setting(&conn, "auto_comment_enabled", if settings.auto_comment_enabled { "1" } else { "0" })?;
+    set_setting(&conn, "auto_comment_template", settings.auto_comment_template.trim())?;
     set_setting(&conn, "oauth_client_id", settings.oauth_client_id.trim())?;
     set_setting(&conn, "oauth_client_secret", settings.oauth_client_secret.trim())?;
     drop(conn);

@@ -56,6 +56,8 @@ pub struct Draft {
     pub edit_json: Option<String>,
     /// Rendered edited file; uploads use this instead of the original.
     pub edited_path: Option<String>,
+    /// Per-draft auto-comment override; null/empty = Settings template.
+    pub comment_text: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -71,6 +73,12 @@ pub struct QueueItem {
     pub error: Option<String>,
     pub created_at: String,
     pub note: Option<String>,
+    /// Auto-comment outcome: null (not attempted/skipped) |
+    /// "posted" | "failed". Pinning is not in the YouTube API, so a
+    /// posted comment still needs a manual pin in Studio.
+    pub comment_id: Option<String>,
+    pub comment_status: Option<String>,
+    pub comment_error: Option<String>,
 }
 
 /// One entry of a bulk enqueue: a draft plus its (optional) schedule.
@@ -124,6 +132,14 @@ pub struct Destination {
 pub struct Settings {
     pub uploads_per_day: i64,
     pub download_quality: String,
+    /// Post a product-links comment automatically after each upload.
+    pub auto_comment_enabled: bool,
+    /// Template with {links} (and {title}) placeholders.
+    pub auto_comment_template: String,
+    /// Whether the connected token was granted youtube.force-ssl
+    /// (required to post comments). Read-only from the UI's side:
+    /// set at connect time from Google's granted-scope response.
+    pub comment_scope_granted: bool,
     pub oauth_client_id: String,
     pub oauth_client_secret: String,
 }
@@ -133,6 +149,9 @@ impl Default for Settings {
         Self {
             uploads_per_day: 20,
             download_quality: "h264".into(),
+            auto_comment_enabled: true,
+            auto_comment_template: "\u{1F6D2} Product link:\n{links}".into(),
+            comment_scope_granted: false,
             oauth_client_id: String::new(),
             oauth_client_secret: String::new(),
         }

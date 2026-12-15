@@ -130,8 +130,9 @@ enabled and an OAuth client of type **Desktop app**:
 
 1. [Google Cloud Console](https://console.cloud.google.com) → create a
    project → APIs & Services → enable **YouTube Data API v3**.
-2. OAuth consent screen: External, add scopes `youtube.upload` and
-   `youtube.readonly`, and add your own Google account as a **test
+2. OAuth consent screen: External, add scopes `youtube.upload`,
+   `youtube.readonly` and `youtube.force-ssl` (the last one powers
+   auto-comments with product links), and add your own Google account as a **test
    user**. For personal use that is enough to start, with two caveats:
    in Testing mode refresh tokens expire after 7 days (reconnect the
    destination channel weekly), and publishing the app to lift that

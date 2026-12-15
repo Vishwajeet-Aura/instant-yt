@@ -72,6 +72,38 @@ export default function SettingsView() {
       </div>
 
       <div className="panel">
+        <h3><IconSettings size={16} /> Auto-comment product links</h3>
+        <label className="check" style={{ marginBottom: 14 }}>
+          <input type="checkbox" className="checkbox" checked={settings.autoCommentEnabled}
+            onChange={(e) => setSettings({ ...settings, autoCommentEnabled: e.target.checked })} />
+          Post a comment with the draft's affiliate links right after upload
+        </label>
+        <label className="field" style={{ marginBottom: 0 }}>
+          <span className="field-head">Comment template</span>
+          <textarea rows={3} value={settings.autoCommentTemplate}
+            disabled={!settings.autoCommentEnabled}
+            placeholder={"🛒 Product link:\n{links}"}
+            onChange={(e) => setSettings({ ...settings, autoCommentTemplate: e.target.value })} />
+          <span className="field-hint">
+            {"{links}"} = the draft's affiliate links, {"{title}"} = video title.
+            Skipped when a draft has no links. Pinning isn't available in the
+            YouTube API — pin the posted comment once in Studio/app.
+            Scheduled videos get the comment at upload; it appears when they publish.
+          </span>
+        </label>
+        {settings.autoCommentEnabled && !settings.commentScopeGranted && (
+          <div className="banner inline" role="alert" style={{ marginTop: 14, marginBottom: 0, borderColor: "rgba(251, 191, 36, 0.4)", background: "rgba(251, 191, 36, 0.08)", color: "#fde68a" }}>
+            <IconAlert size={16} />
+            <span>
+              Your current Google connection was made before auto-comments
+              existed and can't post comments yet. Go to Destination →
+              Disconnect → Connect again to grant comment permission.
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div className="panel">
         <h3><IconSettings size={16} /> Your own Google OAuth client <span className="muted" style={{ fontWeight: 500 }}>(optional)</span></h3>
         <p className="muted" style={{ marginBottom: 18, lineHeight: 1.6 }}>
           Upload quota is per Google Cloud project. Bring your own Desktop-app
