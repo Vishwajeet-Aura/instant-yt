@@ -82,6 +82,14 @@ fn migrate(conn: &Connection) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
         }
     }
+    // publishAt baked into the persisted resumable session at init.
+    // A session may only be reused when this still matches the job's
+    // publishAt — otherwise its metadata (schedule/privacy/title) is
+    // stale and completing it could publish immediately.
+    if !table_columns(conn, "upload_queue")?.iter().any(|c| c == "session_publish_at") {
+        conn.execute_batch("ALTER TABLE upload_queue ADD COLUMN session_publish_at TEXT")
+            .map_err(|e| e.to_string())?;
+    }
     // Human-readable note on a queue row (e.g. publish time passed
     // before the upload happened, so it posted immediately instead).
     if !table_columns(conn, "upload_queue")?.iter().any(|c| c == "note") {

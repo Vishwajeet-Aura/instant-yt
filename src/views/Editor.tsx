@@ -667,7 +667,8 @@ export default function Editor() {
                     <p className="field-hint">
                       Scheduling uploads the video now as private; YouTube publishes
                       it at the chosen time, so the app can be closed after the
-                      upload finishes.
+                      upload finishes. If the chosen time passes before the upload
+                      can start, the item fails instead of posting public.
                       {active.privacy !== "public" && (
                         <> Note: publishing makes it <strong>public</strong> — this
                         draft's {active.privacy} setting won't apply to a scheduled post.</>

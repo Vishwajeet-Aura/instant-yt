@@ -161,6 +161,14 @@ pub fn save_draft(db: State<'_, Db>, draft: Draft) -> Result<Draft, String> {
         ],
     )
     .map_err(|e| e.to_string())?;
+    // Edited metadata (privacy/title/…) invalidates any resumable
+    // session created from the old draft — completing it would upload
+    // with stale metadata. Uploading rows are left alone.
+    let _ = conn.execute(
+        "UPDATE upload_queue SET resumable_session_url=NULL, session_publish_at=NULL
+         WHERE draft_id=?1 AND status IN ('queued','failed')",
+        [draft.id],
+    );
     draft_row(&conn, draft.id)
 }
 

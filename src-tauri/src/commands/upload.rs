@@ -2,7 +2,8 @@ use crate::db::Db;
 use crate::models::UploadProgress;
 use std::io::SeekFrom;
 use std::time::Instant;
-use tauri::Emitter;
+use std::io::Write;
+use tauri::{Emitter, Manager};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 #[derive(Clone)]
@@ -22,9 +23,76 @@ pub struct UploadJob {
     /// publishes at this RFC3339 UTC time. Overrides draft privacy
     /// (publishAt requires private, and publishing makes it public).
     pub publish_at: Option<String>,
-    /// Scheduled time already passed before upload (daily-cap rollover):
-    /// upload with draft privacy and note it on the queue row.
-    pub publish_time_passed: bool,
+    /// Raw scheduled_at as stored (UTC ISO), for logging/notes.
+    pub scheduled_at: Option<String>,
+    /// publishAt recorded when the persisted resumable session was
+    /// created. The session is reused only if this still equals
+    /// `publish_at`; otherwise its baked-in metadata is stale.
+    pub session_publish_at: Option<String>,
+}
+
+/// Minimum lead time for a scheduled publish. YouTube needs the
+/// upload finished before publishAt; anything closer risks the video
+/// going public immediately instead of scheduling.
+pub const MIN_PUBLISH_LEAD_SECS: i64 = 300;
+
+pub fn now_epoch() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Parse an RFC3339 timestamp ("2026-12-15T12:00:00Z", fractional
+/// seconds and ±HH:MM offsets allowed) to epoch seconds. No chrono
+/// dependency for one format we control.
+pub fn parse_rfc3339_epoch(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || (b[10] != b'T' && b[10] != b' ') {
+        return None;
+    }
+    let num = |from: usize, len: usize| -> Option<i64> {
+        s.get(from..from + len)?.parse().ok()
+    };
+    let (year, month, day) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
+    let (hh, mm, ss) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    // Offset: trailing Z, or ±HH:MM after optional fractional seconds.
+    let rest = &s[19..];
+    let offset_secs: i64 = if rest == "Z" || rest.starts_with(".") && rest.ends_with('Z') {
+        0
+    } else {
+        let sign_at = rest.rfind(['+', '-'])?;
+        let sign: i64 = if rest.as_bytes()[sign_at] == b'-' { -1 } else { 1 };
+        let off = &rest[sign_at + 1..];
+        let (oh, om) = off.split_once(':')?;
+        sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60)
+    };
+    // days-from-civil (Howard Hinnant's algorithm).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + hh * 3600 + mm * 60 + ss - offset_secs)
+}
+
+/// Append one line to <app-data>/uploads.log (schedule decisions,
+/// session init/reuse, post-upload verification). Best-effort.
+pub fn log_upload(app: &tauri::AppHandle, msg: &str) {
+    let Ok(dir) = app.path().app_data_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("uploads.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 2_000_000).unwrap_or(false) {
+        let _ = std::fs::rename(&path, dir.join("uploads.log.old"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "[{}] {msg}", now_epoch());
+    }
 }
 
 // 4 MiB (multiple of 256 KiB): small enough that per-chunk progress
@@ -91,8 +159,35 @@ pub async fn upload_draft(
         .len();
 
     let session_url = match &job.session_url {
-        Some(u) => u.clone(),
+        Some(u) => {
+            log_upload(app, &format!(
+                "queue={} draft={} reusing resumable session scheduled_at={:?} publish_at={:?} session_publish_at={:?}",
+                job.queue_id, job.draft_id, job.scheduled_at, job.publish_at, job.session_publish_at
+            ));
+            u.clone()
+        }
         None => {
+            // Hard guard at init: a publishAt that is past or too close
+            // must never be sent — YouTube would publish immediately
+            // (or reject) instead of scheduling. Fail loudly instead.
+            if let Some(publish_at) = &job.publish_at {
+                let lead = parse_rfc3339_epoch(publish_at).map(|t| t - now_epoch());
+                match lead {
+                    Some(secs) if secs >= MIN_PUBLISH_LEAD_SECS => {}
+                    other => {
+                        let msg = format!(
+                            "scheduled publish time {publish_at} is {} — not uploaded, so it cannot go public by accident. Pick a new time at least 5 minutes ahead and re-schedule, or post now.",
+                            match other {
+                                Some(secs) if secs < 0 => format!("{}s in the past", -secs),
+                                Some(secs) => format!("only {secs}s away"),
+                                None => "unparseable".into(),
+                            }
+                        );
+                        log_upload(app, &format!("queue={} draft={} GUARD FAIL {msg}", job.queue_id, job.draft_id));
+                        return Err(msg);
+                    }
+                }
+            }
             let status = match &job.publish_at {
                 Some(publish_at) => serde_json::json!({
                     "privacyStatus": "private",
@@ -131,11 +226,17 @@ pub async fn upload_draft(
                 .and_then(|v| v.to_str().ok())
                 .ok_or("upload init returned no session URL")?
                 .to_string();
-            // Persist so a crash/restart resumes instead of restarting.
+            log_upload(app, &format!(
+                "queue={} draft={} session init scheduled_at={:?} publish_at={:?} privacy={}",
+                job.queue_id, job.draft_id, job.scheduled_at, job.publish_at,
+                if job.publish_at.is_some() { "private" } else { &job.privacy }
+            ));
+            // Persist so a crash/restart resumes instead of restarting,
+            // together with the publishAt baked into this session.
             if let Ok(conn) = db.0.lock() {
                 let _ = conn.execute(
-                    "UPDATE upload_queue SET resumable_session_url=?1 WHERE id=?2",
-                    rusqlite::params![url, job.queue_id],
+                    "UPDATE upload_queue SET resumable_session_url=?1, session_publish_at=?2 WHERE id=?3",
+                    rusqlite::params![url, job.publish_at, job.queue_id],
                 );
             }
             url
@@ -163,12 +264,13 @@ pub async fn upload_draft(
             404 | 410 => {
                 if let Ok(conn) = db.0.lock() {
                     let _ = conn.execute(
-                        "UPDATE upload_queue SET resumable_session_url=NULL WHERE id=?1",
+                        "UPDATE upload_queue SET resumable_session_url=NULL, session_publish_at=NULL WHERE id=?1",
                         rusqlite::params![job.queue_id],
                     );
                 }
                 let mut retry = job.clone();
                 retry.session_url = None;
+                retry.session_publish_at = None;
                 return Box::pin(upload_draft(app, db, &retry)).await;
             }
             _ => {
@@ -248,3 +350,29 @@ pub async fn upload_draft(
     Ok(video_id)
 }
 
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::parse_rfc3339_epoch;
+
+    #[test]
+    fn parses_utc_z() {
+        // 2026-12-15T12:00:00Z
+        assert_eq!(parse_rfc3339_epoch("2026-12-15T12:00:00Z"), Some(1_797_336_000));
+    }
+
+    #[test]
+    fn parses_fractional_and_offsets() {
+        let z = parse_rfc3339_epoch("2026-12-15T12:00:00Z").unwrap();
+        assert_eq!(parse_rfc3339_epoch("2026-12-15T12:00:00.000Z"), Some(z));
+        assert_eq!(parse_rfc3339_epoch("2026-12-15T17:30:00+05:30"), Some(z));
+        assert_eq!(parse_rfc3339_epoch("2026-12-15T07:00:00-05:00"), Some(z));
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert_eq!(parse_rfc3339_epoch("tomorrow"), None);
+        assert_eq!(parse_rfc3339_epoch("2026-13-15T12:00:00Z"), None);
+        assert_eq!(parse_rfc3339_epoch(""), None);
+    }
+}

@@ -85,6 +85,14 @@ fn enqueue_conn(
     if live > 0 {
         return Err("this draft is already in the upload queue".into());
     }
+    // A failed row for this draft may hold a resumable session whose
+    // baked-in metadata (schedule/privacy/title) no longer matches
+    // this enqueue — never let a later retry reuse it.
+    let _ = conn.execute(
+        "UPDATE upload_queue SET resumable_session_url=NULL, session_publish_at=NULL
+         WHERE draft_id=?1 AND status='failed'",
+        [draft_id],
+    );
     conn.execute(
         "INSERT INTO upload_queue(draft_id, scheduled_at, sort_order) VALUES(?1,?2,?3)",
         params![draft_id, scheduled_at, draft_order],
@@ -207,16 +215,20 @@ pub fn remove_queue_item(db: State<'_, Db>, queue_id: i64) -> Result<(), String>
     Ok(())
 }
 
-/// Retry a failed upload in place, keeping its resumable session URL so
-/// the retry resumes from the bytes YouTube already has, and keeping its
-/// scheduled publish time (if it has passed by upload time, the worker
-/// posts immediately and notes it).
+/// Retry a failed upload in place. Post-now rows keep their resumable
+/// session URL so the retry resumes from the bytes YouTube already
+/// has. Scheduled rows start a FRESH session: the old session's
+/// baked-in publishAt may be stale/past, and completing it could
+/// publish immediately. If the scheduled time has passed, the worker
+/// fails the item loudly instead of posting public.
 #[tauri::command]
 pub fn retry_queue_item(db: State<'_, Db>, queue_id: i64) -> Result<QueueItem, String> {
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
     let changed = conn
         .execute(
-            "UPDATE upload_queue SET status='queued', error=NULL, note=NULL, completed_at=NULL
+            "UPDATE upload_queue SET status='queued', error=NULL, note=NULL, completed_at=NULL,
+                    resumable_session_url=CASE WHEN scheduled_at IS NOT NULL THEN NULL ELSE resumable_session_url END,
+                    session_publish_at=CASE WHEN scheduled_at IS NOT NULL THEN NULL ELSE session_publish_at END
              WHERE id=?1 AND status='failed'",
             [queue_id],
         )
@@ -401,6 +413,144 @@ pub fn start_worker(app: tauri::AppHandle) {
     });
 }
 
+
+/// Does a videos.list status object show the schedule we sent?
+/// Private + publishAt within a minute of the target.
+pub fn status_matches_schedule(privacy: Option<&str>, publish_at: Option<&str>, want_epoch: i64) -> bool {
+    if privacy != Some("private") {
+        return false;
+    }
+    match publish_at.and_then(crate::commands::upload::parse_rfc3339_epoch) {
+        Some(got) => (got - want_epoch).abs() <= 60,
+        None => false,
+    }
+}
+
+/// After a scheduled upload, read the video's status back from
+/// YouTube. If it is not private with the publishAt we sent, fix it
+/// with videos.update (private + publishAt) and re-check. Returns
+/// the queue-row note; every outcome is logged to uploads.log.
+/// Never fails the upload — the video exists either way, and a
+/// retry would duplicate it — but a failed fix is loud in the note.
+async fn verify_scheduled(
+    app: &tauri::AppHandle,
+    db: &Db,
+    queue_id: i64,
+    yt_video_id: &str,
+    publish_at: &str,
+    made_for_kids: bool,
+) -> String {
+    use crate::commands::upload::{log_upload, now_epoch, parse_rfc3339_epoch};
+    let want_epoch = parse_rfc3339_epoch(publish_at).unwrap_or(0);
+    // Publish time arrived while uploading: public is correct now.
+    if want_epoch > 0 && now_epoch() >= want_epoch {
+        let note = format!("Scheduled publishAt={publish_at} reached during upload — public now as scheduled");
+        log_upload(app, &format!("queue={queue_id} verify {note}"));
+        return note;
+    }
+    let fetch_status = |access: String| {
+        let id = yt_video_id.to_string();
+        async move {
+            let resp = reqwest::Client::new()
+                .get(format!("https://www.googleapis.com/youtube/v3/videos?part=status&id={id}"))
+                .bearer_auth(&access)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            let code = resp.status().as_u16();
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            if code >= 300 {
+                return Err(format!("videos.list {code}: {}", body.to_string().chars().take(300).collect::<String>()));
+            }
+            let st = &body["items"][0]["status"];
+            Ok::<(Option<String>, Option<String>), String>((
+                st["privacyStatus"].as_str().map(|v| v.to_string()),
+                st["publishAt"].as_str().map(|v| v.to_string()),
+            ))
+        }
+    };
+    let access = match crate::commands::auth::access_token(db).await {
+        Ok(t) => t,
+        Err(e) => {
+            let note = format!("Uploaded with publishAt={publish_at} but verification could not run ({e}) — check it in YouTube Studio");
+            log_upload(app, &format!("queue={queue_id} verify FAIL {note}"));
+            return note;
+        }
+    };
+    match fetch_status(access.clone()).await {
+        Ok((privacy, got_publish_at))
+            if status_matches_schedule(privacy.as_deref(), got_publish_at.as_deref(), want_epoch) =>
+        {
+            let note = format!("Scheduled on YouTube: publishAt={publish_at} (verified private)");
+            log_upload(app, &format!("queue={queue_id} verify OK {note}"));
+            note
+        }
+        Ok((privacy, got_publish_at)) => {
+            log_upload(app, &format!(
+                "queue={queue_id} verify MISMATCH want publishAt={publish_at} got privacy={privacy:?} publishAt={got_publish_at:?} — fixing via videos.update"
+            ));
+            let fix = reqwest::Client::new()
+                .put("https://www.googleapis.com/youtube/v3/videos?part=status")
+                .bearer_auth(&access)
+                .json(&serde_json::json!({
+                    "id": yt_video_id,
+                    "status": {
+                        "privacyStatus": "private",
+                        "publishAt": publish_at,
+                        "selfDeclaredMadeForKids": made_for_kids,
+                    }
+                }))
+                .send()
+                .await;
+            let fix_result: Result<(), String> = match fix {
+                Ok(resp) if resp.status().is_success() => Ok(()),
+                Ok(resp) => {
+                    let code = resp.status().as_u16();
+                    let body = resp.text().await.unwrap_or_default();
+                    Err(format!("videos.update {code}: {}", body.chars().take(300).collect::<String>()))
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            match fix_result {
+                Ok(()) => {
+                    // Re-check so the note states verified fact.
+                    match fetch_status(access).await {
+                        Ok((p2, pa2)) if status_matches_schedule(p2.as_deref(), pa2.as_deref(), want_epoch) => {
+                            let note = format!(
+                                "⚠ YouTube had it {} without the schedule — fixed to private, publishAt={publish_at} (verified)",
+                                privacy.as_deref().unwrap_or("unknown")
+                            );
+                            log_upload(app, &format!("queue={queue_id} verify FIXED {note}"));
+                            note
+                        }
+                        other => {
+                            let note = format!(
+                                "⚠ YouTube had it {} without the schedule; fix sent (private, publishAt={publish_at}) but re-check shows {other:?} — confirm in YouTube Studio",
+                                privacy.as_deref().unwrap_or("unknown")
+                            );
+                            log_upload(app, &format!("queue={queue_id} verify FIX-UNCONFIRMED {note}"));
+                            note
+                        }
+                    }
+                }
+                Err(e) => {
+                    let note = format!(
+                        "⚠⚠ SCHEDULE NOT APPLIED: video is {} on YouTube and the fix failed ({e}) — set it private/scheduled in YouTube Studio NOW (wanted publishAt={publish_at})",
+                        privacy.as_deref().unwrap_or("unknown")
+                    );
+                    log_upload(app, &format!("queue={queue_id} verify FIX-FAILED {note}"));
+                    note
+                }
+            }
+        }
+        Err(e) => {
+            let note = format!("Uploaded with publishAt={publish_at} but verification failed ({e}) — check it in YouTube Studio");
+            log_upload(app, &format!("queue={queue_id} verify ERROR {note}"));
+            note
+        }
+    }
+}
+
 async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
     let (cap, done_today, due_id): (i64, i64, Option<i64>) = {
         let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
@@ -437,6 +587,18 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
     }
     let Some(queue_id) = due_id else { return Ok(()) };
 
+    let publish_in_secs: Option<i64> = {
+        let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+        conn.query_row(
+            "SELECT CASE WHEN scheduled_at IS NOT NULL
+                         THEN CAST(strftime('%s', scheduled_at) AS INTEGER)
+                              - CAST(strftime('%s', 'now') AS INTEGER) END
+             FROM upload_queue WHERE id=?1",
+            [queue_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(None)
+    };
     let mut job = {
         let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
         conn.execute(
@@ -451,9 +613,11 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
                     CASE WHEN q.scheduled_at IS NOT NULL
                               AND datetime(q.scheduled_at) > datetime('now')
                          THEN strftime('%Y-%m-%dT%H:%M:%SZ', q.scheduled_at) END,
+                    q.scheduled_at,
                     CASE WHEN q.scheduled_at IS NOT NULL
-                              AND datetime(q.scheduled_at) <= datetime('now')
-                         THEN 1 ELSE 0 END
+                         THEN CAST(strftime('%s', q.scheduled_at) AS INTEGER)
+                              - CAST(strftime('%s', 'now') AS INTEGER) END,
+                    q.session_publish_at
              FROM upload_queue q
              JOIN drafts d ON d.id=q.draft_id
              JOIN videos v ON v.id=d.video_id
@@ -487,12 +651,68 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
                     local_path: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
                     session_url: r.get(10)?,
                     publish_at: r.get(11)?,
-                    publish_time_passed: r.get::<_, i64>(12)? != 0,
+                    scheduled_at: r.get(12)?,
+                    session_publish_at: r.get(14)?,
                 })
             },
         )
         .map_err(|e| e.to_string())?
     };
+
+
+    // --- Schedule hardening -------------------------------------------
+    // A resumable session bakes in the metadata from init time. Reuse
+    // it only when the publishAt recorded at init still matches this
+    // job's; anything else (edited draft, re-schedule, legacy row)
+    // starts a fresh session so stale schedule/privacy can't publish
+    // the video immediately.
+    if job.session_url.is_some() && job.session_publish_at != job.publish_at {
+        crate::commands::upload::log_upload(app, &format!(
+            "queue={queue_id} draft={} dropping resumable session: session_publish_at={:?} != publish_at={:?} (scheduled_at={:?})",
+            job.draft_id, job.session_publish_at, job.publish_at, job.scheduled_at
+        ));
+        job.session_url = None;
+        job.session_publish_at = None;
+        if let Ok(conn) = db.0.lock() {
+            let _ = conn.execute(
+                "UPDATE upload_queue SET resumable_session_url=NULL, session_publish_at=NULL WHERE id=?1",
+                [queue_id],
+            );
+        }
+    }
+    crate::commands::upload::log_upload(app, &format!(
+        "queue={queue_id} draft={} decision scheduled_at={:?} publish_at={:?} publish_in_secs={publish_in_secs:?} reuse_session={}",
+        job.draft_id, job.scheduled_at, job.publish_at, job.session_url.is_some()
+    ));
+    // Scheduled item whose publish time is past or <5 min away, with
+    // no matching session already registered on YouTube: fail loudly.
+    // Posting it now would make it public immediately — the exact bug
+    // this guard exists to prevent. (Daily-cap rollover, app closed,
+    // long queue backlog all land here instead of going public.)
+    if job.scheduled_at.is_some() && job.session_url.is_none() {
+        let too_close = match publish_in_secs {
+            Some(secs) => secs < crate::commands::upload::MIN_PUBLISH_LEAD_SECS,
+            None => true, // unparseable scheduled_at
+        };
+        if too_close {
+            let msg = format!(
+                "Scheduled time {} {} — not uploaded, so it cannot go public by accident. Remove it and re-schedule at least 5 minutes ahead, or post now.",
+                job.scheduled_at.as_deref().unwrap_or("(unknown)"),
+                match publish_in_secs {
+                    Some(secs) if secs < 0 => format!("passed {}s ago", -secs),
+                    Some(secs) => format!("is only {secs}s away"),
+                    None => "could not be parsed".into(),
+                }
+            );
+            crate::commands::upload::log_upload(app, &format!("queue={queue_id} GUARD FAIL {msg}"));
+            let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+            let _ = conn.execute(
+                "UPDATE upload_queue SET status='failed', error=?1 WHERE id=?2",
+                params![msg, queue_id],
+            );
+            return Ok(());
+        }
+    }
 
     // Shorts guard: a landscape or >3min file uploads as a regular
     // video, not a Short. Auto-normalize to 9:16 (<=3:00) before
@@ -513,8 +733,9 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
             }
             // File changed: any resumable session points at old bytes.
             job.session_url = None;
+            job.session_publish_at = None;
             let _ = conn.execute(
-                "UPDATE upload_queue SET resumable_session_url=NULL, note=?1 WHERE id=?2",
+                "UPDATE upload_queue SET resumable_session_url=NULL, session_publish_at=NULL, note=?1 WHERE id=?2",
                 params![note, queue_id],
             );
             shorts_note = Some(note);
@@ -532,17 +753,21 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
 
     match crate::commands::upload::upload_draft(app, db, &job).await {
         Ok(yt_id) => {
+            // Scheduled uploads are verified against YouTube itself:
+            // private + matching publishAt, fixed via videos.update
+            // if YouTube has it public/unscheduled.
+            let schedule_note = match &job.publish_at {
+                Some(publish_at) => {
+                    Some(verify_scheduled(app, db, queue_id, &yt_id, publish_at, job.made_for_kids).await)
+                }
+                None => None,
+            };
             {
             let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
-            let note = match (shorts_note, job.publish_time_passed) {
-                (Some(n), true) => Some(format!(
-                    "{n}; publish time passed before upload — posted immediately"
-                )),
-                (Some(n), false) => Some(n),
-                (None, true) => {
-                    Some("Publish time passed before upload — posted immediately".into())
-                }
-                (None, false) => None,
+            let note = match (shorts_note, schedule_note) {
+                (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+                (Some(a), None) => Some(a),
+                (None, b) => b,
             };
             let _ = conn.execute(
                 "UPDATE upload_queue SET status='done', yt_video_id=?1, error=NULL, note=?2, completed_at=datetime('now') WHERE id=?3",
@@ -588,7 +813,7 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
 
 #[cfg(test)]
 mod comment_tests {
-    use super::{comment_error_message, render_comment};
+    use super::{comment_error_message, render_comment, status_matches_schedule};
 
     #[test]
     fn renders_links_into_template() {
@@ -623,6 +848,17 @@ mod comment_tests {
     #[test]
     fn nothing_to_post_without_links_or_override() {
         assert_eq!(render_comment("🛒 {links}", None, "T", &[]), None);
+    }
+
+    #[test]
+    fn schedule_status_matching() {
+        let want = crate::commands::upload::parse_rfc3339_epoch("2026-12-15T12:00:00Z").unwrap();
+        assert!(status_matches_schedule(Some("private"), Some("2026-12-15T12:00:00Z"), want));
+        assert!(status_matches_schedule(Some("private"), Some("2026-12-15T17:30:00+05:30"), want));
+        assert!(!status_matches_schedule(Some("public"), Some("2026-12-15T12:00:00Z"), want));
+        assert!(!status_matches_schedule(Some("private"), None, want));
+        assert!(!status_matches_schedule(Some("private"), Some("2026-12-15T13:00:00Z"), want));
+        assert!(!status_matches_schedule(None, None, want));
     }
 
     #[test]
