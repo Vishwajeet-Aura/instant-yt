@@ -41,6 +41,7 @@ pub fn run() {
             commands::queue::enqueue_draft,
             commands::queue::post_now,
             commands::queue::remove_queue_item,
+            commands::queue::retry_queue_item,
             commands::settings::get_settings,
             commands::settings::save_settings,
             commands::settings::update_yt_dlp,

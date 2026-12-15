@@ -157,10 +157,13 @@ export default function Editor() {
   }
 
   const [scheduleAt, setScheduleAt] = useState("");
+  const [queueing, setQueueing] = useState(false);
 
   function presetTime(kind: string): string {
     const d = new Date();
-    if (kind === "1h") d.setHours(d.getHours() + 1);
+    if (kind === "10m") d.setMinutes(d.getMinutes() + 10);
+    else if (kind === "30m") d.setMinutes(d.getMinutes() + 30);
+    else if (kind === "1h") d.setHours(d.getHours() + 1);
     else if (kind === "3h") d.setHours(d.getHours() + 3);
     else if (kind === "tomorrow-9") { d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); }
     else if (kind === "tomorrow-18") { d.setDate(d.getDate() + 1); d.setHours(18, 0, 0, 0); }
@@ -170,13 +173,19 @@ export default function Editor() {
   }
 
   async function queue(scheduledAt: string | null) {
-    if (!active) return;
+    if (!active || queueing) return;
+    if (scheduledAt !== null && new Date(scheduledAt).getTime() <= Date.now()) {
+      setError("Pick a time in the future — a past time would post immediately.");
+      return;
+    }
+    setQueueing(true);
     try {
       await api.saveDraft(active);
       if (scheduledAt === null) await api.postNow(active.id);
       else await api.enqueueDraft(active.id, scheduledAt);
       setNotice(scheduledAt === null ? "Queued to post now." : "Added to scheduled queue.");
     } catch (e) { setError(String(e)); }
+    finally { setQueueing(false); }
   }
 
   const jobBanner = job && (job.status === "running" || job.status === "error") ? (
@@ -391,7 +400,7 @@ export default function Editor() {
 
                 <Panel id="publish" title="Publish" icon={<IconUpload size={16} />} className="publish-panel">
                   <div className="row actions">
-                    <button className="primary" onClick={() => void queue(null)}>
+                    <button className="primary" disabled={queueing} onClick={() => void queue(null)}>
                       <IconUpload size={16} /> Post now
                     </button>
                   </div>
@@ -404,18 +413,18 @@ export default function Editor() {
                       type="datetime-local"
                       className="schedule-input"
                       value={scheduleAt}
-                      min={presetTime("1h").slice(0, 16)}
+                      min={presetTime("now").slice(0, 16)}
                       onChange={(e) => setScheduleAt(e.target.value)}
                     />
                     <div className="schedule-presets">
-                      {([["1h", "In 1 hour"], ["3h", "In 3 hours"], ["tomorrow-9", "Tomorrow 9 AM"], ["tomorrow-18", "Tomorrow 6 PM"], ["tomorrow-21", "Tomorrow 9 PM"]] as [string, string][]).map(([kind, label]) => (
+                      {([["10m", "In 10 min"], ["30m", "In 30 min"], ["1h", "In 1 hour"], ["3h", "In 3 hours"], ["tomorrow-9", "Tomorrow 9 AM"], ["tomorrow-18", "Tomorrow 6 PM"], ["tomorrow-21", "Tomorrow 9 PM"]] as [string, string][]).map(([kind, label]) => (
                         <button key={kind} type="button" className="preset-chip" onClick={() => setScheduleAt(presetTime(kind))}>
                           {label}
                         </button>
                       ))}
                     </div>
                     <button
-                      disabled={!scheduleAt}
+                      disabled={!scheduleAt || queueing}
                       onClick={() => void queue(new Date(scheduleAt).toISOString())}
                     >
                       <IconClock size={15} /> Add to scheduled queue

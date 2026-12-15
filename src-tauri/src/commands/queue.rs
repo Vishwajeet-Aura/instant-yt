@@ -53,6 +53,19 @@ fn enqueue(db: &Db, draft_id: i64, scheduled_at: Option<String>) -> Result<Queue
     if local.is_none() {
         return Err("download the video before queueing it".into());
     }
+    // One live queue entry per draft: a double-click (or Post now +
+    // Schedule) must never upload the same video twice.
+    let live: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM upload_queue
+             WHERE draft_id=?1 AND status IN ('queued','uploading')",
+            [draft_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if live > 0 {
+        return Err("this draft is already in the upload queue".into());
+    }
     conn.execute(
         "INSERT INTO upload_queue(draft_id, scheduled_at) VALUES(?1,?2)",
         params![draft_id, scheduled_at],
@@ -85,9 +98,36 @@ pub fn post_now(db: State<'_, Db>, draft_id: i64) -> Result<QueueItem, String> {
 #[tauri::command]
 pub fn remove_queue_item(db: State<'_, Db>, queue_id: i64) -> Result<(), String> {
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
-    conn.execute("DELETE FROM upload_queue WHERE id=?1", [queue_id])
+    // Deleting the row mid-upload would not stop the upload; it would
+    // only orphan its record. Refuse until it finishes or fails.
+    let changed = conn
+        .execute(
+            "DELETE FROM upload_queue WHERE id=?1 AND status != 'uploading'",
+            [queue_id],
+        )
         .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("this upload is in progress and cannot be removed".into());
+    }
     Ok(())
+}
+
+/// Retry a failed upload in place, keeping its resumable session URL so
+/// the retry resumes from the bytes YouTube already has.
+#[tauri::command]
+pub fn retry_queue_item(db: State<'_, Db>, queue_id: i64) -> Result<QueueItem, String> {
+    let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    let changed = conn
+        .execute(
+            "UPDATE upload_queue SET status='queued', scheduled_at=NULL, error=NULL
+             WHERE id=?1 AND status='failed'",
+            [queue_id],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("only a failed upload can be retried".into());
+    }
+    queue_row(&conn, queue_id)
 }
 
 /// Background worker: every 30s, upload due items while respecting the

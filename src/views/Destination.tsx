@@ -119,10 +119,17 @@ export default function DestinationView() {
                   </td>
                   <td className="q-attempts">{q.attempts}</td>
                   <td style={{ textAlign: "right" }}>
-                    <button className="ghost danger" onClick={() => void api.removeQueueItem(q.id).then(reload)}
-                      aria-label={`Remove ${q.videoTitle} from queue`}>
-                      <IconTrash size={15} /> Remove
-                    </button>
+                    {q.status === "failed" && (
+                      <button className="ghost" onClick={() => void api.retryQueueItem(q.id).then(reload).catch((e) => setError(String(e)))}>
+                        <IconRefresh size={15} /> Retry
+                      </button>
+                    )}
+                    {q.status !== "uploading" && (
+                      <button className="ghost danger" onClick={() => void api.removeQueueItem(q.id).then(reload).catch((e) => setError(String(e)))}
+                        aria-label={`Remove ${q.videoTitle} from queue`}>
+                        <IconTrash size={15} /> Remove
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}

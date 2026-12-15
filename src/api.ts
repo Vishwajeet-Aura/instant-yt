@@ -49,6 +49,7 @@ export const api = {
     call<QueueItem>("enqueue_draft", { draftId, scheduledAt }),
   postNow: (draftId: number) => call<QueueItem>("post_now", { draftId }),
   removeQueueItem: (queueId: number) => call<void>("remove_queue_item", { queueId }),
+  retryQueueItem: (queueId: number) => call<QueueItem>("retry_queue_item", { queueId }),
 
   // Settings / maintenance
   getSettings: () => call<Settings>("get_settings"),
