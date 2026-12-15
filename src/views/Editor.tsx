@@ -175,6 +175,11 @@ export default function Editor() {
   // Raw tags text so commas can be typed (parsed value would eat them).
   const [tagsText, setTagsText] = useState("");
   const tagsDraftRef = useRef<number | null>(null);
+  // Same for links: the parsed join would eat the Enter key, so a second
+  // link could never be typed on its own line.
+  const [linksText, setLinksText] = useState("");
+  const linksDraftRef = useRef<number | null>(null);
+  const linksFocusedRef = useRef(false);
   const [queueing, setQueueing] = useState(false);
 
   function presetTime(kind: string): string {
@@ -357,6 +362,18 @@ export default function Editor() {
     tagsDraftRef.current = active.id;
     setTagsText(active.tags.join(", "));
   }
+  if (active && linksDraftRef.current !== active.id) {
+    linksDraftRef.current = active.id;
+    setLinksText(active.links.join("\n"));
+  } else if (
+    active && !linksFocusedRef.current &&
+    linksText.split("\n").map((l) => l.trim()).filter(Boolean).join("\n") !==
+      active.links.map((l) => l.trim()).filter(Boolean).join("\n")
+  ) {
+    // Links changed outside the textarea (e.g. extraction backfill) while
+    // it isn't being edited — resync instead of showing stale text.
+    setLinksText(active.links.join("\n"));
+  }
   const tagsLen = active ? active.tags.join(",").length : 0;
 
   return (
@@ -499,9 +516,11 @@ export default function Editor() {
                   </label>
                   <label className="field">
                     <span className="field-head">Affiliate / extra links</span>
-                    <textarea rows={3} value={active.links.join("\n")}
+                    <textarea rows={3} value={linksText}
                       placeholder={"https://…\nhttps://…"}
-                      onChange={(e) => patch({ links: e.target.value.split("\n").filter(Boolean) })} />
+                      onFocus={() => { linksFocusedRef.current = true; }}
+                      onBlur={() => { linksFocusedRef.current = false; setLinksText(active.links.join("\n")); }}
+                      onChange={(e) => { setLinksText(e.target.value); patch({ links: e.target.value.split("\n").map((l) => l.trim()).filter(Boolean) }); }} />
                     <span className="field-hint">
                       One per line. {active.links.length > 0
                         ? `${active.links.length} link${active.links.length === 1 ? "" : "s"} extracted from the original description. `
