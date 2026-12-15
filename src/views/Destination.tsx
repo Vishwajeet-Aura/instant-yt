@@ -54,6 +54,20 @@ export default function DestinationView() {
     : s === "failed" ? "state-pill failed"
     : "state-pill queued";
 
+  // Scheduling is YouTube-native: scheduled items upload immediately as
+  // private and YouTube publishes them at the chosen time.
+  const publishesInFuture = (q: QueueItem) =>
+    !!q.scheduledAt && new Date(q.scheduledAt).getTime() > Date.now();
+  const statusLabel = (q: QueueItem) =>
+    q.status === "done" && publishesInFuture(q) ? "scheduled on YouTube"
+    : q.status === "done" ? "live"
+    : q.status === "queued" && publishesInFuture(q) ? "waiting to upload"
+    : q.status;
+  const fmtWhen = (iso: string) =>
+    new Date(iso).toLocaleString(undefined, {
+      month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    });
+
   return (
     <section className="page">
       <div className="page-head">
@@ -95,9 +109,10 @@ export default function DestinationView() {
       <div className="section-head">
         <h3>Upload queue{queue.length > 0 && <span className="muted num"> · {queue.length}</span>}</h3>
         {stats && (
-          <span className="muted num" title="Daily pacing cap (Settings). Queued items beyond today's allowance roll to following days automatically.">
-            {stats.doneToday} of {stats.uploadsPerDay} posted today
-            {stats.scheduledQueued > 0 ? ` · ${stats.scheduledQueued} scheduled` : ""}
+          <span className="muted num" title="Daily pacing cap (Settings). Queued items beyond today's allowance upload on following days; scheduled videos already on YouTube publish on time regardless.">
+            {stats.doneToday} of {stats.uploadsPerDay} uploaded today
+            {stats.dueQueued > 0 ? ` · ${stats.dueQueued} waiting to upload` : ""}
+            {stats.scheduledOnYoutube > 0 ? ` · ${stats.scheduledOnYoutube} scheduled on YouTube` : ""}
           </span>
         )}
         <span className="spacer" />
@@ -127,7 +142,7 @@ export default function DestinationView() {
         <div className="queue-wrap">
           <table className="queue">
             <thead>
-              <tr><th aria-label="Reorder" /><th>Video</th><th>Status</th><th>Scheduled</th><th>Attempts</th><th /></tr>
+              <tr><th aria-label="Reorder" /><th>Video</th><th>Status</th><th>Publishes</th><th>Attempts</th><th /></tr>
             </thead>
             <tbody>
               {queue.map((q) => (
@@ -143,9 +158,10 @@ export default function DestinationView() {
                   <td>
                     <span className="q-title">{q.videoTitle}</span>
                     {q.error && <div className="q-error">{q.error}</div>}
+                    {q.note && <div className="q-note">{q.note}</div>}
                   </td>
                   <td>
-                    <span className={pillClass(q.status)} style={{ marginLeft: 0 }}>{q.status}</span>
+                    <span className={pillClass(q.status)} style={{ marginLeft: 0 }}>{statusLabel(q)}</span>
                     {q.ytVideoId && (
                       <>{" "}
                         <a href={`https://youtu.be/${q.ytVideoId}`} target="_blank" rel="noreferrer">
@@ -155,7 +171,11 @@ export default function DestinationView() {
                     )}
                   </td>
                   <td className="q-when">
-                    {q.scheduledAt ? new Date(q.scheduledAt).toLocaleString() : "Immediately"}
+                    {q.scheduledAt
+                      ? publishesInFuture(q)
+                        ? `Publishes ${fmtWhen(q.scheduledAt)}`
+                        : fmtWhen(q.scheduledAt)
+                      : "Immediately"}
                   </td>
                   <td className="q-attempts">{q.attempts}</td>
                   <td style={{ textAlign: "right" }}>

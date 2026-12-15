@@ -6,7 +6,7 @@ use tauri::State;
 fn queue_row(conn: &rusqlite::Connection, id: i64) -> Result<QueueItem, String> {
     conn.query_row(
         "SELECT q.id, q.draft_id, d.title, q.scheduled_at, q.status, q.attempts,
-                q.yt_video_id, q.error, q.created_at
+                q.yt_video_id, q.error, q.created_at, q.note
          FROM upload_queue q JOIN drafts d ON d.id=q.draft_id WHERE q.id=?1",
         [id],
         |r| {
@@ -20,6 +20,7 @@ fn queue_row(conn: &rusqlite::Connection, id: i64) -> Result<QueueItem, String> 
                 yt_video_id: r.get(6)?,
                 error: r.get(7)?,
                 created_at: r.get(8)?,
+                note: r.get(9)?,
             })
         },
     )
@@ -151,13 +152,16 @@ pub fn queue_stats(db: State<'_, Db>) -> Result<QueueStats, String> {
              WHERE status='done' AND date(completed_at,'localtime')=date('now','localtime')",
         ),
         due_queued: count(
-            "SELECT COUNT(*) FROM upload_queue
-             WHERE status='queued'
-               AND (scheduled_at IS NULL OR datetime(scheduled_at) <= datetime('now'))",
+            "SELECT COUNT(*) FROM upload_queue WHERE status='queued'",
         ),
         scheduled_queued: count(
             "SELECT COUNT(*) FROM upload_queue
              WHERE status='queued' AND scheduled_at IS NOT NULL
+               AND datetime(scheduled_at) > datetime('now')",
+        ),
+        scheduled_on_youtube: count(
+            "SELECT COUNT(*) FROM upload_queue
+             WHERE status='done' AND scheduled_at IS NOT NULL
                AND datetime(scheduled_at) > datetime('now')",
         ),
     })
@@ -198,13 +202,15 @@ pub fn remove_queue_item(db: State<'_, Db>, queue_id: i64) -> Result<(), String>
 }
 
 /// Retry a failed upload in place, keeping its resumable session URL so
-/// the retry resumes from the bytes YouTube already has.
+/// the retry resumes from the bytes YouTube already has, and keeping its
+/// scheduled publish time (if it has passed by upload time, the worker
+/// posts immediately and notes it).
 #[tauri::command]
 pub fn retry_queue_item(db: State<'_, Db>, queue_id: i64) -> Result<QueueItem, String> {
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
     let changed = conn
         .execute(
-            "UPDATE upload_queue SET status='queued', scheduled_at=NULL, error=NULL, completed_at=NULL
+            "UPDATE upload_queue SET status='queued', error=NULL, note=NULL, completed_at=NULL
              WHERE id=?1 AND status='failed'",
             [queue_id],
         )
@@ -215,8 +221,11 @@ pub fn retry_queue_item(db: State<'_, Db>, queue_id: i64) -> Result<QueueItem, S
     queue_row(&conn, queue_id)
 }
 
-/// Background worker: every 30s, upload due items while respecting the
-/// per-day pacing cap. Runs while the app is open (tray mode later).
+/// Background worker: every 30s, upload queued items while respecting
+/// the per-day pacing cap. Scheduling is YouTube-native: a scheduled
+/// item uploads immediately as private with publishAt set, and YouTube
+/// publishes it at that time — the app only needs to be open for the
+/// upload itself, not at publish time.
 pub fn start_worker(app: tauri::AppHandle) {
     use tauri::Manager;
     tauri::async_runtime::spawn(async move {
@@ -255,11 +264,14 @@ async fn run_due(db: &Db) -> Result<(), String> {
                 |r| r.get(0),
             )
             .unwrap_or(0);
+        // Every queued item is due to UPLOAD now (scheduled ones go up
+        // private with publishAt). Post-now first, then earliest publish
+        // time, then manual order — so when the daily cap rolls items to
+        // tomorrow, the soonest-publishing ones are already on YouTube.
         let due_id: Option<i64> = conn
             .query_row(
                 "SELECT id FROM upload_queue
                  WHERE status='queued'
-                   AND (scheduled_at IS NULL OR datetime(scheduled_at) <= datetime('now'))
                  ORDER BY datetime(COALESCE(scheduled_at, '1970-01-01 00:00:00')),
                           sort_order, id LIMIT 1",
                 [],
@@ -283,7 +295,13 @@ async fn run_due(db: &Db) -> Result<(), String> {
         conn.query_row(
             "SELECT q.draft_id, d.title, d.description, d.tags_json, d.links_json,
                     d.privacy, d.category_id, d.made_for_kids, d.thumb_path,
-                    COALESCE(d.edited_path, v.local_path), q.resumable_session_url
+                    COALESCE(d.edited_path, v.local_path), q.resumable_session_url,
+                    CASE WHEN q.scheduled_at IS NOT NULL
+                              AND datetime(q.scheduled_at) > datetime('now')
+                         THEN strftime('%Y-%m-%dT%H:%M:%SZ', q.scheduled_at) END,
+                    CASE WHEN q.scheduled_at IS NOT NULL
+                              AND datetime(q.scheduled_at) <= datetime('now')
+                         THEN 1 ELSE 0 END
              FROM upload_queue q
              JOIN drafts d ON d.id=q.draft_id
              JOIN videos v ON v.id=d.video_id
@@ -310,6 +328,8 @@ async fn run_due(db: &Db) -> Result<(), String> {
                     thumb_path: r.get(8)?,
                     local_path: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
                     session_url: r.get(10)?,
+                    publish_at: r.get(11)?,
+                    publish_time_passed: r.get::<_, i64>(12)? != 0,
                 })
             },
         )
@@ -319,9 +339,14 @@ async fn run_due(db: &Db) -> Result<(), String> {
     match crate::commands::upload::upload_draft(db, &job).await {
         Ok(yt_id) => {
             let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+            let note = if job.publish_time_passed {
+                Some("Publish time passed before upload — posted immediately")
+            } else {
+                None
+            };
             let _ = conn.execute(
-                "UPDATE upload_queue SET status='done', yt_video_id=?1, error=NULL, completed_at=datetime('now') WHERE id=?2",
-                params![yt_id, queue_id],
+                "UPDATE upload_queue SET status='done', yt_video_id=?1, error=NULL, note=?2, completed_at=datetime('now') WHERE id=?3",
+                params![yt_id, note, queue_id],
             );
             let _ = conn.execute(
                 "UPDATE videos SET state='uploaded'

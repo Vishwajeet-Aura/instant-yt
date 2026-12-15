@@ -66,6 +66,7 @@ pub struct QueueItem {
     pub yt_video_id: Option<String>,
     pub error: Option<String>,
     pub created_at: String,
+    pub note: Option<String>,
 }
 
 /// One entry of a bulk enqueue: a draft plus its (optional) schedule.
@@ -97,9 +98,13 @@ pub struct BulkEnqueueResult {
 pub struct QueueStats {
     pub uploads_per_day: i64,
     pub done_today: i64,
-    /// Queued items already due (post-now or past schedule) ahead in line.
+    /// Queued items waiting to upload (scheduled ones upload immediately
+    /// too now — YouTube holds them private until publishAt).
     pub due_queued: i64,
+    /// Queued items with a future publish time (not yet uploaded).
     pub scheduled_queued: i64,
+    /// Uploaded items YouTube is holding private until their publish time.
+    pub scheduled_on_youtube: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

@@ -15,6 +15,13 @@ pub struct UploadJob {
     pub thumb_path: Option<String>,
     pub local_path: String,
     pub session_url: Option<String>,
+    /// YouTube-native scheduling: upload now as private, YouTube
+    /// publishes at this RFC3339 UTC time. Overrides draft privacy
+    /// (publishAt requires private, and publishing makes it public).
+    pub publish_at: Option<String>,
+    /// Scheduled time already passed before upload (daily-cap rollover):
+    /// upload with draft privacy and note it on the queue row.
+    pub publish_time_passed: bool,
 }
 
 const CHUNK: usize = 16 * 1024 * 1024; // 16 MiB, multiple of 256 KiB
@@ -32,6 +39,17 @@ pub async fn upload_draft(db: &Db, job: &UploadJob) -> Result<String, String> {
     let session_url = match &job.session_url {
         Some(u) => u.clone(),
         None => {
+            let status = match &job.publish_at {
+                Some(publish_at) => serde_json::json!({
+                    "privacyStatus": "private",
+                    "publishAt": publish_at,
+                    "selfDeclaredMadeForKids": job.made_for_kids,
+                }),
+                None => serde_json::json!({
+                    "privacyStatus": job.privacy,
+                    "selfDeclaredMadeForKids": job.made_for_kids,
+                }),
+            };
             let body = serde_json::json!({
                 "snippet": {
                     "title": job.title,
@@ -39,10 +57,7 @@ pub async fn upload_draft(db: &Db, job: &UploadJob) -> Result<String, String> {
                     "tags": job.tags,
                     "categoryId": job.category_id,
                 },
-                "status": {
-                    "privacyStatus": job.privacy,
-                    "selfDeclaredMadeForKids": job.made_for_kids,
-                }
+                "status": status
             });
             let resp = client
                 .post("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status")

@@ -520,6 +520,7 @@ label.field > .field-head {
 .queue tbody tr:hover { background: rgba(255, 255, 255, 0.025); }
 .queue .q-title { font-weight: 600; }
 .queue .q-error { color: var(--danger); font-size: 12.5px; margin-top: 3px; }
+.queue .q-note { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
 .queue .q-when { color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .queue .q-attempts { color: var(--muted); font-variant-numeric: tabular-nums; }
 .section-head { display: flex; align-items: center; gap: 12px; margin: 30px 0 14px; }

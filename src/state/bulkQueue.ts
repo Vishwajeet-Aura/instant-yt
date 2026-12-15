@@ -22,7 +22,7 @@ export async function bulkPostCapWarning(count: number): Promise<string | null> 
       + (s.dueQueued > 0 ? ` (${s.dueQueued} already queued ahead)` : "")
       + `.\n\n${today} of these ${count} will post today; the other ${later} stay queued`
       + ` and roll to the next ${days} day${days === 1 ? "" : "s"} automatically`
-      + ` (app must be open). Continue?`
+      + ` (app must be open for those uploads). Continue?`
     );
   } catch {
     return null;

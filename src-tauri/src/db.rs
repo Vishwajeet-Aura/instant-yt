@@ -67,6 +67,12 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
     }
+    // Human-readable note on a queue row (e.g. publish time passed
+    // before the upload happened, so it posted immediately instead).
+    if !table_columns(conn, "upload_queue")?.iter().any(|c| c == "note") {
+        conn.execute_batch("ALTER TABLE upload_queue ADD COLUMN note TEXT")
+            .map_err(|e| e.to_string())?;
+    }
     // Manual drag-and-drop order. Backfill preserves the order each list
     // showed before the column existed; new rows append at the end.
     for (table, backfill) in [

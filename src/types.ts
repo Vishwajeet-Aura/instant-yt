@@ -99,6 +99,7 @@ export interface QueueItem {
   ytVideoId: string | null;
   error: string | null;
   createdAt: string;
+  note: string | null;
 }
 
 export interface BulkEnqueueItem {
@@ -122,6 +123,7 @@ export interface QueueStats {
   doneToday: number;
   dueQueued: number;
   scheduledQueued: number;
+  scheduledOnYoutube: number;
 }
 
 export interface Destination {

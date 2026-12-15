@@ -187,8 +187,8 @@ export default function Editor() {
 
   async function queue(scheduledAt: string | null) {
     if (!active || queueing) return;
-    if (scheduledAt !== null && new Date(scheduledAt).getTime() <= Date.now()) {
-      setError("Pick a time in the future — a past time would post immediately.");
+    if (scheduledAt !== null && new Date(scheduledAt).getTime() <= Date.now() + 5 * 60_000) {
+      setError("Pick a time at least 5 minutes ahead — the upload needs to finish before YouTube can schedule the publish.");
       return;
     }
     setQueueing(true);
@@ -196,7 +196,9 @@ export default function Editor() {
       await api.saveDraft(active);
       if (scheduledAt === null) await api.postNow(active.id);
       else await api.enqueueDraft(active.id, scheduledAt);
-      setNotice(scheduledAt === null ? "Queued to post now." : "Added to scheduled queue.");
+      setNotice(scheduledAt === null
+        ? "Queued to post now."
+        : `Uploading now — YouTube will publish it ${new Date(scheduledAt).toLocaleString()}.`);
     } catch (e) { setError(String(e)); }
     finally { setQueueing(false); }
   }
@@ -598,7 +600,13 @@ export default function Editor() {
                       <IconClock size={15} /> Add to scheduled queue
                     </button>
                     <p className="field-hint">
-                      Scheduled uploads run while the app is open. If it's closed at the scheduled time, they post on next launch.
+                      Scheduling uploads the video now as private; YouTube publishes
+                      it at the chosen time, so the app can be closed after the
+                      upload finishes.
+                      {active.privacy !== "public" && (
+                        <> Note: publishing makes it <strong>public</strong> — this
+                        draft's {active.privacy} setting won't apply to a scheduled post.</>
+                      )}
                     </p>
                   </div>
                   <p className="field-hint" style={{ marginTop: 12 }}>

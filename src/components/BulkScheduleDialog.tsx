@@ -56,7 +56,7 @@ export default function BulkScheduleDialog({
     : spacing;
   const startDate = start ? new Date(start) : null;
   const startValid = !!startDate && !Number.isNaN(startDate.getTime())
-    && startDate.getTime() > Date.now();
+    && startDate.getTime() > Date.now() + 5 * 60_000;
   const spacingValid = Number.isFinite(spacingMinutes) && spacingMinutes >= 5;
   const winOk = windowValid(win);
   const valid = startValid && spacingValid && winOk && items.length > 0;
@@ -96,7 +96,7 @@ export default function BulkScheduleDialog({
               min={toLocalInput(new Date())}
               onChange={(e) => setStart(e.target.value)}
             />
-            {!startValid && <span className="field-hint warn-text">Pick a future date and time.</span>}
+            {!startValid && <span className="field-hint warn-text">Pick a time at least 5 minutes ahead.</span>}
           </label>
 
           <label className="field">
@@ -178,8 +178,10 @@ export default function BulkScheduleDialog({
 
         <div className="modal-foot">
           <span className="field-hint" style={{ flex: 1, marginTop: 0 }}>
-            Already-queued drafts are skipped automatically. Scheduled uploads run
-            while the app is open; missed slots post on next launch.
+            Already-queued drafts are skipped automatically. Videos upload now as
+            private and YouTube publishes each at its slot — the app can be closed
+            once uploads finish. Publishing makes them public, whatever each
+            draft's privacy setting says.
           </span>
           <button onClick={onCancel} disabled={busy}>Cancel</button>
           <button className="primary" disabled={!valid || busy}
