@@ -18,14 +18,21 @@ const iconsDir = path.join(root, "src-tauri", "icons");
 const REQUIRED = ["32x32.png", "128x128.png", "128x128@2x.png", "icon.icns", "icon.ico"];
 const force = process.argv.includes("--force");
 
-if (!force && REQUIRED.every((name) => existsSync(path.join(iconsDir, name)))) {
+// Regenerate when the source icon changed since last generation.
+import { createHash } from "node:crypto";
+const encodedNow = readFileSync(path.join(root, "assets", "icon.png.b64"), "utf8");
+const sourceHash = createHash("sha256").update(encodedNow.replace(/\s+/g, "")).digest("hex");
+const stampPath = path.join(iconsDir, ".icon-source-hash");
+const stamp = existsSync(stampPath) ? readFileSync(stampPath, "utf8").trim() : "";
+
+if (!force && stamp === sourceHash && REQUIRED.every((name) => existsSync(path.join(iconsDir, name)))) {
   console.log("✓ icons already present");
   process.exit(0);
 }
 
 mkdirSync(iconsDir, { recursive: true });
 const sourcePng = path.join(iconsDir, "icon.png");
-const encoded = readFileSync(path.join(root, "assets", "icon.png.b64"), "utf8");
+const encoded = encodedNow;
 writeFileSync(sourcePng, Buffer.from(encoded.replace(/\s+/g, ""), "base64"));
 console.log("✓ decoded assets/icon.png.b64 → src-tauri/icons/icon.png");
 
@@ -45,3 +52,6 @@ if (missing.length > 0) {
   process.exit(1);
 }
 console.log("✓ icon set ready in src-tauri/icons/");
+
+writeFileSync(stampPath, sourceHash + "\n");
+console.log("✓ icon set regenerated from current source");
