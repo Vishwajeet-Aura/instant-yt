@@ -156,6 +156,19 @@ export default function Editor() {
     } catch (e) { setError(String(e)); }
   }
 
+  const [scheduleAt, setScheduleAt] = useState("");
+
+  function presetTime(kind: string): string {
+    const d = new Date();
+    if (kind === "1h") d.setHours(d.getHours() + 1);
+    else if (kind === "3h") d.setHours(d.getHours() + 3);
+    else if (kind === "tomorrow-9") { d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); }
+    else if (kind === "tomorrow-18") { d.setDate(d.getDate() + 1); d.setHours(18, 0, 0, 0); }
+    else if (kind === "tomorrow-21") { d.setDate(d.getDate() + 1); d.setHours(21, 0, 0, 0); }
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
   async function queue(scheduledAt: string | null) {
     if (!active) return;
     try {
@@ -381,9 +394,35 @@ export default function Editor() {
                     <button className="primary" onClick={() => void queue(null)}>
                       <IconUpload size={16} /> Post now
                     </button>
-                    <button onClick={() => void queue(new Date(Date.now() + 3600_000).toISOString())}>
-                      <IconClock size={15} /> Schedule in 1 hour
+                  </div>
+                  <div className="schedule-box">
+                    <label className="schedule-label" htmlFor="schedule-at">
+                      <IconClock size={14} /> Schedule for
+                    </label>
+                    <input
+                      id="schedule-at"
+                      type="datetime-local"
+                      className="schedule-input"
+                      value={scheduleAt}
+                      min={presetTime("1h").slice(0, 16)}
+                      onChange={(e) => setScheduleAt(e.target.value)}
+                    />
+                    <div className="schedule-presets">
+                      {([["1h", "In 1 hour"], ["3h", "In 3 hours"], ["tomorrow-9", "Tomorrow 9 AM"], ["tomorrow-18", "Tomorrow 6 PM"], ["tomorrow-21", "Tomorrow 9 PM"]] as [string, string][]).map(([kind, label]) => (
+                        <button key={kind} type="button" className="preset-chip" onClick={() => setScheduleAt(presetTime(kind))}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      disabled={!scheduleAt}
+                      onClick={() => void queue(new Date(scheduleAt).toISOString())}
+                    >
+                      <IconClock size={15} /> Add to scheduled queue
                     </button>
+                    <p className="field-hint">
+                      Scheduled uploads run while the app is open. If it's closed at the scheduled time, they post on next launch.
+                    </p>
                   </div>
                   <p className="field-hint" style={{ marginTop: 12 }}>
                     Posting saves the draft first, then queues the upload to your destination channel.

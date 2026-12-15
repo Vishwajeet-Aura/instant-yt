@@ -591,3 +591,17 @@ label.field > .field-head {
 .col-handle { align-self: stretch; min-height: 120px; }
 body.dragging-x { cursor: col-resize; user-select: none; }
 .desc-area { resize: vertical; min-height: 90px; max-height: 560px; }
+
+.schedule-box { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.schedule-label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; font-weight: 600; color: var(--muted); }
+.schedule-input {
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--line-strong);
+  border-radius: 9px; padding: 8px 10px; font: inherit; font-size: 13px; color-scheme: dark;
+}
+.schedule-input:focus { border-color: var(--accent); outline: none; }
+.schedule-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.preset-chip {
+  font-size: 12px; padding: 5px 10px; border-radius: 999px;
+  background: var(--panel-2); border: 1px solid var(--line-strong); color: var(--muted);
+}
+.preset-chip:hover:not(:disabled) { color: var(--text); border-color: var(--accent); }
