@@ -1,0 +1,57 @@
+name: Windows check
+
+# Compiles the Rust backend on a real Windows runner so first-build
+# errors surface in CI instead of on a contributor's machine.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Fetch sidecars (yt-dlp, ffmpeg, ffprobe, deno)
+        run: npm run fetch-sidecars -- --target x86_64-pc-windows-msvc
+
+      - name: Ensure app icons
+        run: npm run ensure-icons
+
+      - name: Frontend typecheck + build
+        run: npm run build
+
+      - name: Rust check
+        run: cargo check --manifest-path src-tauri/Cargo.toml
+
+      # Cargo.lock is not committed yet; keep the resolved one from the
+      # first green run so it can be committed and pin everyone.
+      - name: Upload resolved Cargo.lock
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cargo.lock
+          path: src-tauri/Cargo.lock
+          if-no-files-found: ignore
