@@ -30,7 +30,7 @@ fn queue_row(conn: &rusqlite::Connection, id: i64) -> Result<QueueItem, String> 
 pub fn list_queue(db: State<'_, Db>) -> Result<Vec<QueueItem>, String> {
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
     let mut stmt = conn
-        .prepare("SELECT id FROM upload_queue ORDER BY COALESCE(scheduled_at, created_at)")
+        .prepare("SELECT id FROM upload_queue ORDER BY datetime(COALESCE(scheduled_at, created_at))")
         .map_err(|e| e.to_string())?;
     let ids: Vec<i64> = stmt
         .query_map([], |r| r.get(0))
@@ -95,10 +95,22 @@ pub fn remove_queue_item(db: State<'_, Db>, queue_id: i64) -> Result<(), String>
 pub fn start_worker(app: tauri::AppHandle) {
     use tauri::Manager;
     tauri::async_runtime::spawn(async move {
+        // An upload interrupted by app close/crash stays 'uploading' forever
+        // unless requeued; its resumable session URL is persisted, so the
+        // retry resumes instead of restarting.
+        {
+            let db = app.state::<Db>();
+            if let Ok(conn) = db.0.lock() {
+                let _ = conn.execute(
+                    "UPDATE upload_queue SET status='queued' WHERE status='uploading'",
+                    [],
+                );
+            }
+        }
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             let db = app.state::<Db>();
             let _ = run_due(&db).await;
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
     });
 }
@@ -121,8 +133,8 @@ async fn run_due(db: &Db) -> Result<(), String> {
             .query_row(
                 "SELECT id FROM upload_queue
                  WHERE status='queued'
-                   AND (scheduled_at IS NULL OR scheduled_at <= datetime('now'))
-                 ORDER BY COALESCE(scheduled_at, created_at) LIMIT 1",
+                   AND (scheduled_at IS NULL OR datetime(scheduled_at) <= datetime('now'))
+                 ORDER BY datetime(COALESCE(scheduled_at, created_at)) LIMIT 1",
                 [],
                 |r| r.get(0),
             )

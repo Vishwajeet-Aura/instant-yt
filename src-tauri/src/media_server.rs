@@ -1,22 +1,25 @@
 use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 
 pub const PORT: u16 = 47331;
 
 /// Tiny localhost range server for previewing downloaded videos and
 /// frame thumbnails in the webview. Binds 127.0.0.1 only.
-pub fn start() {
-    std::thread::spawn(|| {
+pub fn start(allowed_root: PathBuf) {
+    let root = std::fs::canonicalize(&allowed_root).unwrap_or(allowed_root);
+    std::thread::spawn(move || {
         let server = match tiny_http::Server::http(("127.0.0.1", PORT)) {
             Ok(s) => s,
             Err(_) => return, // already running
         };
         for request in server.incoming_requests() {
-            std::thread::spawn(move || handle(request));
+            let root = root.clone();
+            std::thread::spawn(move || handle(request, &root));
         }
     });
 }
 
-fn handle(request: tiny_http::Request) {
+fn handle(request: tiny_http::Request, allowed_root: &std::path::Path) {
     let url = request.url().to_string();
     let Some(path_enc) = url.split("path=").nth(1) else {
         let _ = request.respond(tiny_http::Response::empty(400));
@@ -25,6 +28,16 @@ fn handle(request: tiny_http::Request) {
     let path = urlencoding::decode(path_enc)
         .map(|c| c.into_owned())
         .unwrap_or_default();
+    // Preview only ever needs media/frames/thumbnails under app data.
+    // Canonicalize (resolves .. and symlinks) and refuse anything outside.
+    let canonical = match std::fs::canonicalize(&path) {
+        Ok(c) if c.starts_with(allowed_root) => c,
+        _ => {
+            let _ = request.respond(tiny_http::Response::empty(403));
+            return;
+        }
+    };
+    let path = canonical.to_string_lossy().into_owned();
     let mut file = match std::fs::File::open(&path) {
         Ok(f) => f,
         Err(_) => {

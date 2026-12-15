@@ -1,8 +1,8 @@
 use crate::db::Db;
-use futures_util::StreamExt;
 use std::io::SeekFrom;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+#[derive(Clone)]
 pub struct UploadJob {
     pub queue_id: i64,
     pub draft_id: i64,
@@ -75,6 +75,7 @@ pub async fn upload_draft(db: &Db, job: &UploadJob) -> Result<String, String> {
 
     // Ask the session how many bytes it already has (resume support).
     let mut offset: u64 = 0;
+    let mut video_id: Option<String> = None;
     if job.session_url.is_some() {
         let resp = client
             .put(&session_url)
@@ -82,9 +83,33 @@ pub async fn upload_draft(db: &Db, job: &UploadJob) -> Result<String, String> {
             .send()
             .await
             .map_err(|e| e.to_string())?;
-        if let Some(range) = resp.headers().get("range").and_then(|v| v.to_str().ok()) {
-            if let Some(end) = range.rsplit('-').next().and_then(|s| s.parse::<u64>().ok()) {
-                offset = end + 1;
+        match resp.status().as_u16() {
+            // Upload already completed before the interruption.
+            200 | 201 => {
+                let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+                video_id = v["id"].as_str().map(|s| s.to_string());
+            }
+            // Session expired: clear the persisted URL and start a fresh
+            // session instead of failing on the dead URL forever.
+            404 | 410 => {
+                if let Ok(conn) = db.0.lock() {
+                    let _ = conn.execute(
+                        "UPDATE upload_queue SET resumable_session_url=NULL WHERE id=?1",
+                        rusqlite::params![job.queue_id],
+                    );
+                }
+                let mut retry = job.clone();
+                retry.session_url = None;
+                return Box::pin(upload_draft(db, &retry)).await;
+            }
+            _ => {
+                if let Some(range) = resp.headers().get("range").and_then(|v| v.to_str().ok()) {
+                    if let Some(end) =
+                        range.rsplit('-').next().and_then(|s| s.parse::<u64>().ok())
+                    {
+                        offset = end + 1;
+                    }
+                }
             }
         }
     }
@@ -94,8 +119,7 @@ pub async fn upload_draft(db: &Db, job: &UploadJob) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     file.seek(SeekFrom::Start(offset)).await.map_err(|e| e.to_string())?;
 
-    let mut video_id: Option<String> = None;
-    while offset < file_len {
+    while video_id.is_none() && offset < file_len {
         let mut buf = vec![0u8; CHUNK];
         let n = file.read(&mut buf).await.map_err(|e| e.to_string())?;
         if n == 0 { break; }
@@ -141,8 +165,3 @@ pub async fn upload_draft(db: &Db, job: &UploadJob) -> Result<String, String> {
     Ok(video_id)
 }
 
-// Keep the stream import used by reqwest's streaming body feature set.
-#[allow(dead_code)]
-fn _stream_marker() {
-    let _ = futures_util::stream::empty::<()>().next();
-}

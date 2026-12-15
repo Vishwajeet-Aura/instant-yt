@@ -9,8 +9,20 @@ fn normalize_channel_url(input: &str) -> String {
     let s = input.trim();
     if s.starts_with('@') {
         format!("https://www.youtube.com/{s}")
-    } else if s.starts_with("http") {
-        s.trim_end_matches('/').to_string()
+    } else if s.starts_with("http") || s.contains("youtube.com/") {
+        let no_query = s.split(['?', '#']).next().unwrap_or(s);
+        let mut base = no_query.trim_end_matches('/').to_string();
+        if !base.starts_with("http") {
+            base = format!("https://{base}");
+        }
+        // Users paste whatever tab they were on; ingest appends tabs itself.
+        for tab in ["/videos", "/shorts", "/streams", "/featured", "/playlists", "/community"] {
+            if let Some(stripped) = base.strip_suffix(tab) {
+                base = stripped.to_string();
+                break;
+            }
+        }
+        base
     } else {
         format!("https://www.youtube.com/@{s}")
     }

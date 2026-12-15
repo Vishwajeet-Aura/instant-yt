@@ -49,9 +49,11 @@ parallel fragment downloads, local range-server preview.
 Prerequisites:
 
 - [Node.js](https://nodejs.org) 20+
-- [Rust](https://rustup.rs) stable (MSVC toolchain on Windows)
-- Windows: WebView2 runtime (preinstalled on Windows 11; the installer
-  bootstraps it otherwise) + Visual Studio C++ Build Tools
+- [Rust](https://rustup.rs) stable (MSVC toolchain on Windows — the
+  rustup default there)
+- Windows: WebView2 runtime (preinstalled on Windows 11) + Visual Studio
+  C++ Build Tools with the **"Desktop development with C++"** workload
+  (provides the MSVC linker Rust needs)
 - macOS: Xcode Command Line Tools; Linux: webkit2gtk dev packages
   (see the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/))
 
@@ -61,9 +63,27 @@ npm run fetch-sidecars   # downloads yt-dlp, ffmpeg, ffprobe, deno
 npm run tauri dev
 ```
 
-Sidecar binaries land in `src-tauri/binaries/` and are never committed.
-App icons: drop a 1024×1024 `app-icon.png` in the repo root and run
-`npm run tauri icon app-icon.png` before the first release build.
+Order matters: `fetch-sidecars` must run **before** the first
+`tauri dev`/`tauri build` — Tauri fails the build if a declared sidecar
+binary is missing. Sidecars land in `src-tauri/binaries/` (with the
+target-triple suffix Tauri expects, e.g.
+`yt-dlp-x86_64-pc-windows-msvc.exe`) and are never committed. The
+ffmpeg archive is ~100 MB, so the first fetch takes a while; re-running
+skips binaries already present (delete one to force a re-download).
+
+App icons are committed under `src-tauri/icons/`. To replace them, drop
+a 1024×1024 PNG somewhere and run `npm run tauri icon <that.png>`.
+
+First Rust build compiles the whole dependency tree and takes several
+minutes; later builds are incremental. After the first successful
+build, commit the generated `src-tauri/Cargo.lock` so dependency
+versions are pinned for everyone.
+
+Release installer: `npm run tauri build` (NSIS + MSI on Windows).
+Note the in-app "Update yt-dlp" button runs `yt-dlp -U`, which needs
+write access to the sidecar — fine in dev, may fail from an installed
+copy under Program Files; re-running `fetch-sidecars` after deleting
+the old binary is the fallback.
 
 Frontend-only check (no Rust needed): `npm run build`.
 
@@ -75,8 +95,13 @@ enabled and an OAuth client of type **Desktop app**:
 1. [Google Cloud Console](https://console.cloud.google.com) → create a
    project → APIs & Services → enable **YouTube Data API v3**.
 2. OAuth consent screen: External, add scopes `youtube.upload` and
-   `youtube.readonly`, then **publish** it (testing mode caps at 100
-   test users and refresh tokens expire in 7 days).
+   `youtube.readonly`, and add your own Google account as a **test
+   user**. For personal use that is enough to start, with two caveats:
+   in Testing mode refresh tokens expire after 7 days (reconnect the
+   destination channel weekly), and publishing the app to lift that
+   puts it in front of Google's verification for these sensitive
+   scopes (until verified, users see an "unverified app" warning and
+   are capped at 100).
 3. Credentials → Create OAuth client ID → **Desktop app**.
 4. Paste the client ID/secret into instant-yt Settings, then connect
    your destination channel.

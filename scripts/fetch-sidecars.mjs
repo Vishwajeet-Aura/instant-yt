@@ -8,7 +8,7 @@
  *
  * Usage: node scripts/fetch-sidecars.mjs [--target x86_64-pc-windows-msvc]
  */
-import { createWriteStream, mkdirSync, existsSync, renameSync, chmodSync } from "node:fs";
+import { createWriteStream, mkdirSync, existsSync, renameSync, chmodSync, rmSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { execSync } from "node:child_process";
 import path from "node:path";
@@ -19,10 +19,18 @@ const outDir = path.join(root, "src-tauri", "binaries");
 mkdirSync(outDir, { recursive: true });
 
 const targetArg = process.argv.indexOf("--target");
-const target =
-  targetArg > -1
-    ? process.argv[targetArg + 1]
-    : execSync("rustc -vV").toString().match(/host: (\S+)/)[1];
+let target = targetArg > -1 ? process.argv[targetArg + 1] : null;
+if (!target) {
+  try {
+    target = execSync("rustc -vV").toString().match(/host: (\S+)/)[1];
+  } catch {
+    console.error(
+      "rustc not found on PATH. Install Rust (https://rustup.rs), open a new terminal,\n" +
+        "or pass the target explicitly: node scripts/fetch-sidecars.mjs --target x86_64-pc-windows-msvc",
+    );
+    process.exit(1);
+  }
+}
 const isWindows = target.includes("windows");
 const exe = isWindows ? ".exe" : "";
 
@@ -53,11 +61,16 @@ if (!items) {
 }
 
 async function download(url, dest) {
+  if (existsSync(dest)) return; // shared archive (ffmpeg + ffprobe)
   console.log(`↓ ${url}`);
   const res = await fetch(url, { redirect: "follow" });
   if (!res.ok) throw new Error(`${res.status} downloading ${url}`);
-  await pipeline(res.body, createWriteStream(dest));
+  const part = `${dest}.part`;
+  await pipeline(res.body, createWriteStream(part));
+  renameSync(part, dest);
 }
+
+const tempPaths = [];
 
 for (const item of items) {
   const finalPath = path.join(outDir, `${item.name}-${target}${exe}`);
@@ -68,16 +81,22 @@ for (const item of items) {
   if (item.url) {
     await download(item.url, finalPath);
   } else {
-    const archive = path.join(outDir, `${item.name}-archive${item.tar ? ".tar.xz" : ".zip"}`);
+    const archive = path.join(outDir, path.basename(new URL(item.zip).pathname));
     await download(item.zip, archive);
+    tempPaths.push(archive);
     const extractDir = path.join(outDir, `${item.name}-extract`);
+    tempPaths.push(extractDir);
     mkdirSync(extractDir, { recursive: true });
     if (item.tar) execSync(`tar -xf "${archive}" -C "${extractDir}"`);
-    else if (isWindows) execSync(`powershell -Command "Expand-Archive -Force '${archive}' '${extractDir}'"`);
+    else if (isWindows)
+      execSync(
+        `powershell -NoProfile -Command "Expand-Archive -Force -LiteralPath '${archive}' -DestinationPath '${extractDir}'"`,
+      );
     else execSync(`unzip -o "${archive}" -d "${extractDir}"`);
     renameSync(path.join(extractDir, item.inner), finalPath);
   }
   if (!isWindows) chmodSync(finalPath, 0o755);
   console.log(`✓ ${item.name} → ${path.relative(root, finalPath)}`);
 }
+for (const p of tempPaths) rmSync(p, { recursive: true, force: true });
 console.log("Sidecars ready. Note: macOS ffmpeg/ffprobe — install via `brew install ffmpeg` for dev, bundle before release.");

@@ -1,8 +1,8 @@
 use crate::db::Db;
 use crate::models::{DownloadProgress, Video};
-use crate::sidecar::sidecar_path;
+use crate::sidecar::{sidecar_path, yt_dlp_runtime_args};
 use rusqlite::params;
-use std::io::{BufRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use std::process::Stdio;
 use tauri::{Emitter, Manager, State};
 
@@ -54,7 +54,9 @@ pub async fn download_video(
     let url = format!("https://www.youtube.com/watch?v={yt_id}");
     let ffmpeg = sidecar_path(&app, "ffmpeg");
 
-    let mut child = tokio::process::Command::new(sidecar_path(&app, "yt-dlp"))
+    let mut cmd = tokio::process::Command::new(sidecar_path(&app, "yt-dlp"));
+    cmd.args(yt_dlp_runtime_args(&app));
+    let mut child = cmd
         .args([
             "-f", format,
             "--merge-output-format", "mp4",
@@ -63,7 +65,7 @@ pub async fn download_video(
             "--ffmpeg-location", ffmpeg.to_string_lossy().as_ref(),
             "--progress-template",
             "download:PROGRESS %(progress._percent_str)s %(progress._speed_str)s %(progress._eta_str)s",
-            "--no-warnings",
+            "--no-warnings", "--newline",
             "-o", out_template.to_string_lossy().as_ref(),
             &url,
         ])
@@ -74,8 +76,9 @@ pub async fn download_video(
 
     if let Some(stdout) = child.stdout.take() {
         let app2 = app.clone();
-        tokio::task::spawn_blocking(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
                 if let Some(rest) = line.strip_prefix("PROGRESS ") {
                     let parts: Vec<&str> = rest.split_whitespace().collect();
                     let percent = parts
@@ -95,16 +98,38 @@ pub async fn download_video(
         });
     }
 
+    // Drain stderr concurrently: an undrained pipe fills up and deadlocks
+    // yt-dlp, and its last line is the useful error message.
+    let stderr_task = child.stderr.take().map(|mut stderr| {
+        tokio::spawn(async move {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text).await;
+            text
+        })
+    });
     let status = child.wait().await.map_err(|e| e.to_string())?;
+    let stderr_text = match stderr_task {
+        Some(task) => task.await.unwrap_or_default(),
+        None => String::new(),
+    };
     let local = dir.join(format!("{yt_id}.mp4"));
     if !status.success() || !local.exists() {
         let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
         let _ = conn.execute("UPDATE videos SET state='failed' WHERE id=?1", [video_id]);
+        let detail = stderr_text
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("yt-dlp download failed")
+            .trim()
+            .to_string();
         emit(&app, DownloadProgress {
             video_id, percent: 0.0, speed: None, eta: None,
-            status: "failed".into(), error: Some("yt-dlp download failed".into()),
+            status: "failed".into(), error: Some(detail.clone()),
         });
-        return Err("yt-dlp download failed — try updating yt-dlp in Settings".into());
+        return Err(format!(
+            "{detail} — try updating yt-dlp in Settings"
+        ));
     }
 
     {
@@ -160,8 +185,9 @@ pub async fn extract_frames(
     if duration <= 0.0 {
         return Err("could not read video duration".into());
     }
+    let count = count.max(1);
     let mut paths = Vec::new();
-    for i in 0..count.max(1) {
+    for i in 0..count {
         let t = duration * (i as f64 + 0.5) / count as f64;
         let out = frames_dir.join(format!("frame-{i}.jpg"));
         crate::sidecar::run_capture(

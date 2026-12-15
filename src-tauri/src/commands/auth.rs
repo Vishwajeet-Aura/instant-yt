@@ -103,31 +103,44 @@ pub async fn connect_destination(
 
     // Wait for Google to redirect back (blocking recv on a worker thread).
     let code = tokio::task::spawn_blocking(move || -> Result<String, String> {
-        let request = server
-            .recv_timeout(std::time::Duration::from_secs(300))
-            .map_err(|e| e.to_string())?
-            .ok_or("timed out waiting for Google sign-in")?;
-        let url = request.url().to_string();
-        let _ = request.respond(tiny_http::Response::from_string(
-            "instant-yt is connected. You can close this tab.",
-        ));
-        let query = url.split('?').nth(1).unwrap_or("");
-        let mut code = None;
-        let mut returned_state = None;
-        for pair in query.split('&') {
-            let mut kv = pair.splitn(2, '=');
-            match (kv.next(), kv.next()) {
-                (Some("code"), Some(v)) => {
-                    code = Some(urlencoding::decode(v).unwrap_or_default().into_owned())
-                }
-                (Some("state"), Some(v)) => returned_state = Some(v.to_string()),
-                _ => {}
+        // Loop: browsers also request /favicon.ico, and that must not
+        // consume the one redirect we are waiting for.
+        loop {
+            let request = server
+                .recv_timeout(std::time::Duration::from_secs(300))
+                .map_err(|e| e.to_string())?
+                .ok_or("timed out waiting for Google sign-in")?;
+            let url = request.url().to_string();
+            if !url.contains("code=") && !url.contains("error=") {
+                let _ = request.respond(tiny_http::Response::empty(404));
+                continue;
             }
+            let _ = request.respond(tiny_http::Response::from_string(
+                "instant-yt is connected. You can close this tab.",
+            ));
+            let query = url.split('?').nth(1).unwrap_or("");
+            let mut code = None;
+            let mut returned_state = None;
+            let mut error = None;
+            for pair in query.split('&') {
+                let mut kv = pair.splitn(2, '=');
+                match (kv.next(), kv.next()) {
+                    (Some("code"), Some(v)) => {
+                        code = Some(urlencoding::decode(v).unwrap_or_default().into_owned())
+                    }
+                    (Some("state"), Some(v)) => returned_state = Some(v.to_string()),
+                    (Some("error"), Some(v)) => error = Some(v.to_string()),
+                    _ => {}
+                }
+            }
+            if let Some(error) = error {
+                return Err(format!("Google sign-in failed: {error}"));
+            }
+            if returned_state.as_deref() != Some(state.as_str()) {
+                return Err("OAuth state mismatch — sign-in aborted".into());
+            }
+            return code.ok_or_else(|| "Google did not return an auth code".into());
         }
-        if returned_state.as_deref() != Some(state.as_str()) {
-            return Err("OAuth state mismatch — sign-in aborted".into());
-        }
-        code.ok_or_else(|| "Google did not return an auth code".into())
     })
     .await
     .map_err(|e| e.to_string())??;

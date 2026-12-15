@@ -2,24 +2,27 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-/// Resolve a bundled sidecar binary. In dev, falls back to PATH so
-/// `npm run tauri dev` works before `npm run fetch-sidecars`.
+/// Resolve a bundled sidecar binary. Tauri copies `externalBin` sidecars
+/// next to the app executable (target/debug in dev, install dir in
+/// release) with the target-triple suffix stripped. Falls back to PATH so
+/// `npm run tauri dev` still works with system-installed tools.
 pub fn sidecar_path(app: &tauri::AppHandle, name: &str) -> PathBuf {
     use tauri::Manager;
+    let file_name = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let candidate = dir.join(if cfg!(windows) {
-                format!("{name}.exe")
-            } else {
-                name.to_string()
-            });
+            let candidate = dir.join(&file_name);
             if candidate.exists() {
                 return candidate;
             }
         }
     }
     if let Ok(res) = app.path().resource_dir() {
-        let candidate = res.join("binaries").join(name);
+        let candidate = res.join("binaries").join(&file_name);
         if candidate.exists() {
             return candidate;
         }
@@ -27,12 +30,32 @@ pub fn sidecar_path(app: &tauri::AppHandle, name: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// yt-dlp needs a JS runtime for YouTube extraction and only looks for
+/// deno on PATH — the bundled sidecar next to the app exe is not on PATH,
+/// so point yt-dlp at it explicitly. Empty when no bundled deno exists
+/// (yt-dlp then falls back to a PATH install, if any).
+pub fn yt_dlp_runtime_args(app: &tauri::AppHandle) -> Vec<String> {
+    let deno = sidecar_path(app, "deno");
+    if deno.exists() {
+        vec![
+            "--js-runtimes".to_string(),
+            format!("deno:{}", deno.display()),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
 pub async fn run_capture(
     app: &tauri::AppHandle,
     name: &str,
     args: &[&str],
 ) -> Result<String, String> {
-    let out = Command::new(sidecar_path(app, name))
+    let mut cmd = Command::new(sidecar_path(app, name));
+    if name == "yt-dlp" {
+        cmd.args(yt_dlp_runtime_args(app));
+    }
+    let out = cmd
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

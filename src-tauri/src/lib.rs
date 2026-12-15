@@ -10,12 +10,11 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_shell::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let database = db::open(&data_dir).map_err(|e| e.to_string())?;
             app.manage(database);
-            media_server::start();
+            media_server::start(data_dir);
             commands::queue::start_worker(app.handle().clone());
             Ok(())
         })
