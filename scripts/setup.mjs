@@ -93,13 +93,9 @@ function ensureDeps() {
   summary.done.push("npm install (dependencies updated + stamped)");
 }
 
-// 4. Icons only if missing (ensure-icons itself skips when present).
+// 4. Icons: always delegate to ensure-icons — it skips only when the
+//    generated set matches the current source icon hash.
 function ensureIcons() {
-  if (checkIcons().ok) {
-    console.log("✓ icons already present");
-    summary.skipped.push("icons (already present)");
-    return;
-  }
   const res = run("node", ["scripts/ensure-icons.mjs"], {
     stdio: "inherit",
     encoding: undefined,
