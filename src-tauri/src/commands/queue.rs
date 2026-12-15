@@ -45,7 +45,7 @@ fn enqueue(db: &Db, draft_id: i64, scheduled_at: Option<String>) -> Result<Queue
     // A draft must have a downloaded file before it can upload.
     let local: Option<String> = conn
         .query_row(
-            "SELECT v.local_path FROM drafts d JOIN videos v ON v.id=d.video_id WHERE d.id=?1",
+            "SELECT COALESCE(d.edited_path, v.local_path) FROM drafts d JOIN videos v ON v.id=d.video_id WHERE d.id=?1",
             [draft_id],
             |r| r.get(0),
         )
@@ -196,7 +196,7 @@ async fn run_due(db: &Db) -> Result<(), String> {
         conn.query_row(
             "SELECT q.draft_id, d.title, d.description, d.tags_json, d.links_json,
                     d.privacy, d.category_id, d.made_for_kids, d.thumb_path,
-                    v.local_path, q.resumable_session_url
+                    COALESCE(d.edited_path, v.local_path), q.resumable_session_url
              FROM upload_queue q
              JOIN drafts d ON d.id=q.draft_id
              JOIN videos v ON v.id=d.video_id

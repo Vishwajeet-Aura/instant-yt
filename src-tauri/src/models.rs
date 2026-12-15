@@ -48,6 +48,10 @@ pub struct Draft {
     pub category_id: String,
     pub made_for_kids: bool,
     pub updated_at: String,
+    /// JSON of the last applied video-edit settings (null = unedited).
+    pub edit_json: Option<String>,
+    /// Rendered edited file; uploads use this instead of the original.
+    pub edited_path: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -101,4 +105,26 @@ pub struct DownloadProgress {
     pub eta: Option<String>,
     pub status: String,
     pub error: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoEditProgress {
+    pub draft_id: i64,
+    pub percent: f64,
+    pub status: String,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftMediaInfo {
+    pub source_path: Option<String>,
+    pub preview_url: Option<String>,
+    pub edited_path: Option<String>,
+    pub edited_preview_url: Option<String>,
+    pub duration_s: Option<f64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub has_audio: bool,
 }

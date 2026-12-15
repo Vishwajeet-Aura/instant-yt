@@ -116,3 +116,43 @@ export const IconZap = ({ size = 15, className }: P) => (
     <path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2Z" />
   </svg>
 );
+export const IconScissors = ({ size = 16, className }: P) => (
+  <svg {...base(size, className)}>
+    <circle cx="6" cy="6" r="2.6" /><circle cx="6" cy="18" r="2.6" />
+    <path d="M8.2 7.8 20 19M8.2 16.2 20 5" />
+  </svg>
+);
+export const IconCrop = ({ size = 16, className }: P) => (
+  <svg {...base(size, className)}>
+    <path d="M6 2.5v13a2 2 0 0 0 2 2h13.5" /><path d="M2.5 6H15a2 2 0 0 1 2 2v13.5" />
+  </svg>
+);
+export const IconRotate = ({ size = 16, className }: P) => (
+  <svg {...base(size, className)}>
+    <path d="M20.5 12a8.5 8.5 0 1 1-2.5-6" /><path d="M21 3v5h-5" />
+  </svg>
+);
+export const IconFlip = ({ size = 16, className }: P) => (
+  <svg {...base(size, className)}>
+    <path d="M12 3v18" strokeDasharray="3 3" />
+    <path d="M9 7 4.5 12 9 17V7Z" /><path d="m15 7 4.5 5L15 17V7Z" />
+  </svg>
+);
+export const IconVolume = ({ size = 16, className }: P) => (
+  <svg {...base(size, className)}>
+    <path d="M4 9.5v5h3.5L13 19V5L7.5 9.5H4Z" />
+    <path d="M16 9.5a3.6 3.6 0 0 1 0 5M18.5 7a7 7 0 0 1 0 10" />
+  </svg>
+);
+export const IconPause = ({ size = 16, className }: P) => (
+  <svg {...base(size, className)} fill="currentColor" stroke="none">
+    <rect x="6" y="4.5" width="4" height="15" rx="1.2" />
+    <rect x="14" y="4.5" width="4" height="15" rx="1.2" />
+  </svg>
+);
+export const IconWand = ({ size = 16, className }: P) => (
+  <svg {...base(size, className)}>
+    <path d="m5 19 9.5-9.5" /><path d="M15 4l.6 1.9L17.5 6.5l-1.9.6L15 9l-.6-1.9L12.5 6.5l1.9-.6L15 4Z" />
+    <path d="M19.5 11l.4 1.2 1.2.4-1.2.4-.4 1.2-.4-1.2-1.2-.4 1.2-.4.4-1.2Z" />
+  </svg>
+);

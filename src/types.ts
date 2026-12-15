@@ -45,6 +45,48 @@ export interface Draft {
   categoryId: string;
   madeForKids: boolean;
   updatedAt: string;
+  /** JSON of last applied video-edit settings; null = unedited. */
+  editJson: string | null;
+  /** Rendered edited file; uploads use it instead of the original. */
+  editedPath: string | null;
+}
+
+export interface VideoEditSettings {
+  trimStartS: number;
+  trimEndS: number | null;
+  cropPreset: "original" | "9:16" | "1:1" | "4:5" | "16:9" | "free";
+  cropLeftPct: number;
+  cropRightPct: number;
+  cropTopPct: number;
+  cropBottomPct: number;
+  rotateDeg: 0 | 90 | 180 | 270;
+  flipHorizontal: boolean;
+  speed: number;
+  volume: number;
+  muted: boolean;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  fadeIn: boolean;
+  fadeOut: boolean;
+}
+
+export interface DraftMediaInfo {
+  sourcePath: string | null;
+  previewUrl: string | null;
+  editedPath: string | null;
+  editedPreviewUrl: string | null;
+  durationS: number | null;
+  width: number | null;
+  height: number | null;
+  hasAudio: boolean;
+}
+
+export interface VideoEditProgress {
+  draftId: number;
+  percent: number;
+  status: "rendering" | "done" | "failed";
+  error?: string;
 }
 
 export interface QueueItem {

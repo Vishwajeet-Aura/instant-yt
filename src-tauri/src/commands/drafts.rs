@@ -3,10 +3,11 @@ use crate::models::Draft;
 use rusqlite::params;
 use tauri::{Manager, State};
 
-fn draft_row(conn: &rusqlite::Connection, id: i64) -> Result<Draft, String> {
+pub fn draft_row(conn: &rusqlite::Connection, id: i64) -> Result<Draft, String> {
     conn.query_row(
         "SELECT id, video_id, title, description, tags_json, links_json, thumb_path,
-                trim_start_s, trim_end_s, privacy, category_id, made_for_kids, updated_at
+                trim_start_s, trim_end_s, privacy, category_id, made_for_kids, updated_at,
+                edit_json, edited_path
          FROM drafts WHERE id=?1",
         [id],
         |r| {
@@ -26,6 +27,8 @@ fn draft_row(conn: &rusqlite::Connection, id: i64) -> Result<Draft, String> {
                 category_id: r.get(10)?,
                 made_for_kids: r.get::<_, i64>(11)? != 0,
                 updated_at: r.get(12)?,
+                edit_json: r.get(13)?,
+                edited_path: r.get(14)?,
             })
         },
     )

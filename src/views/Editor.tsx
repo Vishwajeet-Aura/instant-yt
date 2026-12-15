@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
 import type { Draft } from "../types";
 import {
-  IconAlert, IconCheck, IconChevron, IconClock, IconEditor, IconFilm, IconImage,
+  IconAlert, IconCheck, IconClock, IconEditor, IconFilm, IconImage,
   IconSave, IconTrash, IconUpload,
 } from "../icons";
 import { useJob } from "../state/job";
+import Panel from "../components/Panel";
+import VideoEditPanel from "../components/VideoEditPanel";
 
 /* ---------- persisted layout helpers ---------- */
 
@@ -29,36 +31,6 @@ function startDrag(e: ReactPointerEvent, onMove: (dx: number) => void, onEnd: ()
   document.body.classList.add("dragging-x");
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
-}
-
-/** Collapsible editor panel; collapse state persists per panel id. */
-function Panel({ id, title, icon, className, children }: {
-  id: string; title: string; icon: ReactNode; className?: string; children: ReactNode;
-}) {
-  const [collapsed, setCollapsed] = useState<boolean>(() => {
-    try { return !!JSON.parse(localStorage.getItem("instant-yt-editor-collapsed") || "{}")[id]; }
-    catch { return false; }
-  });
-  function toggle() {
-    setCollapsed((c) => {
-      try {
-        const map = JSON.parse(localStorage.getItem("instant-yt-editor-collapsed") || "{}");
-        map[id] = !c;
-        localStorage.setItem("instant-yt-editor-collapsed", JSON.stringify(map));
-      } catch { /* storage unavailable */ }
-      return !c;
-    });
-  }
-  return (
-    <div className={`panel${className ? ` ${className}` : ""}${collapsed ? " collapsed" : ""}`}>
-      <button type="button" className="panel-head" onClick={toggle} aria-expanded={!collapsed}>
-        {icon}
-        <span className="panel-title">{title}</span>
-        <IconChevron size={15} className="panel-chev" />
-      </button>
-      <div className="panel-body"><div className="panel-body-inner">{children}</div></div>
-    </div>
-  );
 }
 
 export default function Editor() {
@@ -272,6 +244,7 @@ export default function Editor() {
               <span style={{ textTransform: "capitalize" }}>{d.privacy}</span>
               <span className="dot" />
               <span>{d.thumbPath ? "Thumbnail set" : "No thumbnail"}</span>
+              {d.editedPath && <><span className="dot" /><span className="draft-edited">Edited</span></>}
             </span>
           </button>
         ))}
@@ -291,6 +264,13 @@ export default function Editor() {
 
             {error && <div className="banner error inline" role="alert"><IconAlert size={16} /><span>{error}</span></div>}
             {notice && <div className="banner ok inline"><IconCheck size={16} /><span>{notice}</span></div>}
+
+            <VideoEditPanel
+              draft={active}
+              onDraftChange={(d) => setDrafts((ds) => ds.map((x) => (x.id === d.id ? d : x)))}
+              onNotice={(msg) => { setNotice(msg); setError(null); }}
+              onError={(msg) => setError(msg)}
+            />
 
             <div className="draft-cols"
               style={wide ? { gridTemplateColumns: `minmax(0, 1fr) 12px ${rightW}px` } : undefined}>

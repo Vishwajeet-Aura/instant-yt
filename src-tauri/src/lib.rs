@@ -45,6 +45,9 @@ pub fn run() {
             commands::settings::get_settings,
             commands::settings::save_settings,
             commands::settings::update_yt_dlp,
+            commands::video_edit::draft_media_info,
+            commands::video_edit::apply_video_edit,
+            commands::video_edit::reset_video_edit,
         ])
         .run(tauri::generate_context!())
         .expect("error while running instant-yt");

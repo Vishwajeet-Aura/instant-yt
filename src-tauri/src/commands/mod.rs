@@ -5,3 +5,4 @@ pub mod drafts;
 pub mod queue;
 pub mod settings;
 pub mod upload;
+pub mod video_edit;

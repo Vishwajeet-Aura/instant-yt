@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  Channel, Destination, Draft, QueueItem, Settings, Video,
+  Channel, Destination, Draft, DraftMediaInfo, QueueItem, Settings, Video, VideoEditSettings,
 } from "./types";
 
 /**
@@ -38,6 +38,12 @@ export const api = {
   deleteDraft: (draftId: number) => call<void>("delete_draft", { draftId }),
   setDraftThumbnail: (draftId: number, sourcePath: string) =>
     call<Draft>("set_draft_thumbnail", { draftId, sourcePath }),
+
+  // Video editing
+  draftMediaInfo: (draftId: number) => call<DraftMediaInfo>("draft_media_info", { draftId }),
+  applyVideoEdit: (draftId: number, settings: VideoEditSettings) =>
+    call<Draft>("apply_video_edit", { draftId, settings }),
+  resetVideoEdit: (draftId: number) => call<Draft>("reset_video_edit", { draftId }),
 
   // Destination / auth / queue
   getDestination: () => call<Destination | null>("get_destination"),

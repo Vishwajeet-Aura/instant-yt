@@ -12,6 +12,7 @@ pub fn open(app_data_dir: &PathBuf) -> Result<Db, String> {
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
         .map_err(|e| e.to_string())?;
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    migrate(&conn)?;
     Ok(Db(Mutex::new(conn)))
 }
 
@@ -27,5 +28,27 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), Stri
         rusqlite::params![key, value],
     )
     .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Additive migrations for databases created before a column existed.
+/// Each is guarded by a table_info check so re-running is a no-op.
+fn migrate(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(drafts)")
+        .map_err(|e| e.to_string())?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    for (name, ddl) in [
+        ("edit_json", "ALTER TABLE drafts ADD COLUMN edit_json TEXT"),
+        ("edited_path", "ALTER TABLE drafts ADD COLUMN edited_path TEXT"),
+    ] {
+        if !cols.iter().any(|c| c == name) {
+            conn.execute_batch(ddl).map_err(|e| e.to_string())?;
+        }
+    }
     Ok(())
 }
