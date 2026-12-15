@@ -47,6 +47,7 @@ export const api = {
   applyVideoEdit: (draftId: number, settings: VideoEditSettings) =>
     call<Draft>("apply_video_edit", { draftId, settings }),
   resetVideoEdit: (draftId: number) => call<Draft>("reset_video_edit", { draftId }),
+  convertDraftToShorts: (draftId: number) => call<Draft>("convert_draft_to_shorts", { draftId }),
 
   // Destination / auth / queue
   getDestination: () => call<Destination | null>("get_destination"),

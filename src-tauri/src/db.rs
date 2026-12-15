@@ -67,6 +67,14 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
     }
+    // Actual pixel dimensions of the downloaded file (display dims,
+    // rotation applied) so Shorts aspect problems are visible/stored.
+    for name in ["width", "height"] {
+        if !table_columns(conn, "videos")?.iter().any(|c| c == name) {
+            conn.execute_batch(&format!("ALTER TABLE videos ADD COLUMN {name} INTEGER"))
+                .map_err(|e| e.to_string())?;
+        }
+    }
     // Human-readable note on a queue row (e.g. publish time passed
     // before the upload happened, so it posted immediately instead).
     if !table_columns(conn, "upload_queue")?.iter().any(|c| c == "note") {

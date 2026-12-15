@@ -44,6 +44,12 @@ function fmtTime(s: number): string {
   const sec = s - m * 60;
   return `${m}:${sec.toFixed(1).padStart(4, "0")}`;
 }
+function aspectLabel(w: number, h: number): string {
+  const r = w / h;
+  const known: [number, string][] = [[9 / 16, "9:16"], [3 / 4, "3:4"], [4 / 5, "4:5"], [1, "1:1"], [4 / 3, "4:3"], [16 / 9, "16:9"]];
+  for (const [v, label] of known) if (Math.abs(r - v) < 0.02) return label;
+  return r.toFixed(2) + ":1";
+}
 function parseTime(text: string): number | null {
   const t = text.trim();
   if (!t) return null;
@@ -200,6 +206,22 @@ export default function VideoEditPanel({ draft, visible = true, onDraftChange, o
     }
   }
 
+  async function convertToShorts() {
+    setRendering(0);
+    try {
+      const updated = await api.convertDraftToShorts(draft.id);
+      onDraftChange(updated);
+      setShowEdited(true);
+      const fresh = await api.draftMediaInfo(draft.id).catch(() => null);
+      if (fresh) setInfo(fresh);
+      onNotice("Converted to Shorts format (9:16, max 3:00) — uploads will post as a Short.");
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setRendering(null);
+    }
+  }
+
   async function reset() {
     try {
       const updated = await api.resetVideoEdit(draft.id);
@@ -248,6 +270,33 @@ export default function VideoEditPanel({ draft, visible = true, onDraftChange, o
       )}
       {info?.sourcePath && (
         <>
+          <div className="ve-meta-row">
+            {info.width && info.height && (
+              <span className="ve-dim-badge num">
+                {info.width}×{info.height} · {aspectLabel(info.width, info.height)}
+                {info.kind === "short" ? " · Short" : ""}
+                {info.rotation ? ` · rotation ${info.rotation}°` : ""}
+              </span>
+            )}
+            {info.uploadWidth && info.uploadHeight
+              && (info.uploadWidth !== info.width || info.uploadHeight !== info.height) && (
+              <span className="field-hint">
+                Upload file: {info.uploadWidth}×{info.uploadHeight} · {aspectLabel(info.uploadWidth, info.uploadHeight)}
+              </span>
+            )}
+          </div>
+          {info.shortsIssue && (
+            <div className="banner ve-shorts-warn" role="alert">
+              <span>
+                <strong>{info.shortsIssue}.</strong>{" "}
+                Posted like this it lands as a regular video, not a Short.
+                It auto-converts on upload, or convert now:
+              </span>
+              <button type="button" disabled={rendering !== null} onClick={() => void convertToShorts()}>
+                {rendering !== null ? <><span className="spinner" /> Converting…</> : "Convert to 9:16"}
+              </button>
+            </div>
+          )}
           <div className="ve-stage">
             <div
               className="ve-frame"

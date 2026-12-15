@@ -287,7 +287,7 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
     }
     let Some(queue_id) = due_id else { return Ok(()) };
 
-    let job = {
+    let mut job = {
         let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
         conn.execute(
             "UPDATE upload_queue SET status='uploading', attempts=attempts+1 WHERE id=?1",
@@ -344,13 +344,54 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
         .map_err(|e| e.to_string())?
     };
 
+    // Shorts guard: a landscape or >3min file uploads as a regular
+    // video, not a Short. Auto-normalize to 9:16 (<=3:00) before
+    // posting so bulk flow never stalls; failure fails the item
+    // loudly instead of posting the wrong format.
+    let mut shorts_note: Option<String> = None;
+    match crate::commands::video_edit::ensure_shorts_format(app, db, job.draft_id).await {
+        Ok(Some(note)) => {
+            let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+            if let Ok(path) = conn.query_row(
+                "SELECT edited_path FROM drafts WHERE id=?1",
+                [job.draft_id],
+                |r| r.get::<_, Option<String>>(0),
+            ) {
+                if let Some(path) = path {
+                    job.local_path = path;
+                }
+            }
+            // File changed: any resumable session points at old bytes.
+            job.session_url = None;
+            let _ = conn.execute(
+                "UPDATE upload_queue SET resumable_session_url=NULL, note=?1 WHERE id=?2",
+                params![note, queue_id],
+            );
+            shorts_note = Some(note);
+        }
+        Ok(None) => {}
+        Err(e) => {
+            let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+            let _ = conn.execute(
+                "UPDATE upload_queue SET status='failed', error=?1 WHERE id=?2",
+                params![e, queue_id],
+            );
+            return Ok(());
+        }
+    }
+
     match crate::commands::upload::upload_draft(app, db, &job).await {
         Ok(yt_id) => {
             let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
-            let note = if job.publish_time_passed {
-                Some("Publish time passed before upload — posted immediately")
-            } else {
-                None
+            let note = match (shorts_note, job.publish_time_passed) {
+                (Some(n), true) => Some(format!(
+                    "{n}; publish time passed before upload — posted immediately"
+                )),
+                (Some(n), false) => Some(n),
+                (None, true) => {
+                    Some("Publish time passed before upload — posted immediately".into())
+                }
+                (None, false) => None,
             };
             let _ = conn.execute(
                 "UPDATE upload_queue SET status='done', yt_video_id=?1, error=NULL, note=?2, completed_at=datetime('now') WHERE id=?3",

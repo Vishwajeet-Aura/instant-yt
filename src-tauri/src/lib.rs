@@ -55,6 +55,7 @@ pub fn run() {
             commands::video_edit::draft_media_info,
             commands::video_edit::apply_video_edit,
             commands::video_edit::reset_video_edit,
+            commands::video_edit::convert_draft_to_shorts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running instant-yt");

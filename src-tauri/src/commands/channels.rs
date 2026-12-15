@@ -346,7 +346,7 @@ pub fn list_videos(
     let mut stmt = conn
         .prepare(
             "SELECT id, channel_id, yt_video_id, kind, title, duration_s, view_count,
-                    published_at, thumb_url, description, tags_json, state, local_path, source_url
+                    published_at, thumb_url, description, tags_json, state, local_path, source_url, width, height
              FROM videos
              WHERE channel_id=?1 AND (?2='all' OR kind=?2)
              ORDER BY COALESCE(published_at,'') DESC, id DESC",
@@ -370,6 +370,8 @@ pub fn list_videos(
                 state: r.get(11)?,
                 local_path: r.get(12)?,
                 source_url: r.get(13)?,
+                width: r.get(14)?,
+                height: r.get(15)?,
             })
         })
         .map_err(|e| e.to_string())?;

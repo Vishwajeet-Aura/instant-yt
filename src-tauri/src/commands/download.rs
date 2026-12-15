@@ -132,11 +132,57 @@ pub async fn download_video(
         ));
     }
 
+    // Probe actual dimensions. A vertical clip can be stored landscape
+    // with rotation metadata, and yt-dlp's merge/remux can drop that
+    // metadata — uploading then lands as a landscape regular video
+    // instead of a Short. Bake rotation into pixels when present
+    // (ffmpeg autorotates on decode) and store display dims.
+    let mut dims: (Option<i64>, Option<i64>) = (None, None);
+    if let Ok(pr) = crate::commands::video_edit::probe(&app, &local.to_string_lossy()).await {
+        dims = pr.display_dims();
+        if pr.rotation != 0 {
+            let tmp = dir.join(format!("{yt_id}.rotated.mp4"));
+            let mut args: Vec<String> = vec![
+                "-y".into(), "-i".into(), local.to_string_lossy().into_owned(),
+                "-map".into(), "0:v:0".into(),
+            ];
+            if pr.has_audio {
+                args.extend(["-map".into(), "0:a:0".into()]);
+            }
+            args.extend([
+                "-vf".into(), "scale=trunc(iw/2)*2:trunc(ih/2)*2".into(),
+                "-c:v".into(), "libx264".into(), "-crf".into(), "18".into(),
+                "-preset".into(), "medium".into(), "-pix_fmt".into(), "yuv420p".into(),
+            ]);
+            if pr.has_audio {
+                args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+            } else {
+                args.push("-an".into());
+            }
+            args.extend([
+                "-movflags".into(), "+faststart".into(),
+                tmp.to_string_lossy().into_owned(),
+            ]);
+            let baked = crate::sidecar::run_capture(
+                &app, "ffmpeg",
+                &args.iter().map(|a| a.as_str()).collect::<Vec<_>>(),
+            )
+            .await;
+            if baked.is_ok() && tmp.exists() {
+                let _ = std::fs::rename(&tmp, &local);
+            } else {
+                // Keep the original; the pre-upload Shorts guard will
+                // normalize it before posting instead.
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+
     {
         let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
         conn.execute(
-            "UPDATE videos SET state='downloaded', local_path=?1 WHERE id=?2",
-            params![local.to_string_lossy(), video_id],
+            "UPDATE videos SET state='downloaded', local_path=?1, width=?2, height=?3 WHERE id=?4",
+            params![local.to_string_lossy(), dims.0, dims.1, video_id],
         )
         .map_err(|e| e.to_string())?;
     }

@@ -29,6 +29,9 @@ export interface Video {
   state: VideoState;
   localPath: string | null;
   sourceUrl: string;
+  /** Display dims of downloaded file (rotation applied); null until probed. */
+  width: number | null;
+  height: number | null;
 }
 
 export interface Draft {
@@ -77,9 +80,17 @@ export interface DraftMediaInfo {
   editedPath: string | null;
   editedPreviewUrl: string | null;
   durationS: number | null;
+  /** Display dims (rotation metadata applied). */
   width: number | null;
   height: number | null;
   hasAudio: boolean;
+  kind: VideoKind;
+  rotation: number;
+  uploadWidth: number | null;
+  uploadHeight: number | null;
+  uploadDurationS: number | null;
+  /** Why this would not land as a Short; null when fine/not a Short. */
+  shortsIssue: string | null;
 }
 
 export interface VideoEditProgress {

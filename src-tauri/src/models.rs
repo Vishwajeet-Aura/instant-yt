@@ -30,6 +30,10 @@ pub struct Video {
     pub state: String,
     pub local_path: Option<String>,
     pub source_url: String,
+    /// Display dimensions of the downloaded file (rotation applied);
+    /// null until downloaded/probed.
+    pub width: Option<i64>,
+    pub height: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -182,7 +186,20 @@ pub struct DraftMediaInfo {
     pub edited_path: Option<String>,
     pub edited_preview_url: Option<String>,
     pub duration_s: Option<f64>,
+    /// Display dimensions (rotation metadata applied).
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub has_audio: bool,
+    /// Source video kind: "video" | "short".
+    pub kind: String,
+    /// Rotation metadata on the source file, degrees clockwise.
+    pub rotation: i64,
+    /// Dimensions/duration of the file that will actually upload
+    /// (edited render if present, else the download).
+    pub upload_width: Option<i64>,
+    pub upload_height: Option<i64>,
+    pub upload_duration_s: Option<f64>,
+    /// Why this draft would NOT land as a Short (landscape / >3 min),
+    /// null when fine or not a Short.
+    pub shorts_issue: Option<String>,
 }

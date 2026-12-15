@@ -219,7 +219,6 @@ pub async fn upload_draft(
             200 | 201 => {
                 let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
                 video_id = v["id"].as_str().map(|s| s.to_string());
-                offset = file_len;
                 break;
             }
             code => {
