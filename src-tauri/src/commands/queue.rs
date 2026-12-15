@@ -532,6 +532,7 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
 
     match crate::commands::upload::upload_draft(app, db, &job).await {
         Ok(yt_id) => {
+            {
             let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
             let note = match (shorts_note, job.publish_time_passed) {
                 (Some(n), true) => Some(format!(
@@ -552,7 +553,7 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
                  WHERE id=(SELECT video_id FROM drafts WHERE id=?1)",
                 [job.draft_id],
             );
-            drop(conn);
+            } // conn dropped before await (MutexGuard is not Send)
             // Product-links comment (non-fatal; recorded on the row).
             post_auto_comment(db, queue_id, &yt_id).await;
         }
