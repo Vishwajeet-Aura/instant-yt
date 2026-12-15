@@ -50,6 +50,20 @@ function fmtDate(iso: string | null) {
       : { year: "numeric", month: "short", day: "numeric" });
 }
 
+interface BulkFailure {
+  video: Video;
+  error: string;
+  /** For queue retries: the slot this item was meant to get. */
+  scheduledAt: string | null;
+}
+interface BulkFailures {
+  kind: "download" | "draft" | "queue";
+  items: BulkFailure[];
+  doneCount: number;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 export default function Library({
   channelId,
   channelTitle,
@@ -71,47 +85,17 @@ export default function Library({
   const [error, setError] = useState<string | null>(null);
   const [selOpen, setSelOpen] = useState(false);
   const [bulkScheduleOpen, setBulkScheduleOpen] = useState(false);
+  const [bulkFailures, setBulkFailures] = useState<BulkFailures | null>(null);
+  const [bulkDelaySecs, setBulkDelaySecs] = useState(3);
+  useEffect(() => {
+    void api.getSettings().then((st) => setBulkDelaySecs(st.bulkDelaySecs)).catch(() => undefined);
+  }, []);
   const selRef = useRef<HTMLDivElement>(null);
   const job = useJob();
   const busy = job?.status === "running";
 
   async function reload() {
-    /**
-   * One-flow bulk post/schedule from the Library: download + draft each
-   * selected video (in selection order), then bulk-enqueue the drafts.
-   * `times` null = post all now.
-   */
-  async function draftAndQueue(times: Date[] | null) {
-    const items = selectedVideos;
-    if (items.length === 0 || busy) return;
-    if (times === null) {
-      const warning = await bulkPostCapWarning(items.length);
-      if (warning && !window.confirm(warning)) return;
-    }
-    jobStart("queue", times ? "Scheduling posts" : "Queueing posts", items.length);
-    try {
-      const draftIds: number[] = [];
-      for (let i = 0; i < items.length; i++) {
-        const v = items[i];
-        jobProgress(i, v.title);
-        if (!v.localPath) await api.downloadVideo(v.id);
-        await api.fetchVideoMeta(v.id).catch(() => undefined);
-        draftIds.push((await api.createDraft(v.id)).id);
-      }
-      const result = await api.bulkEnqueueDrafts(
-        draftIds.map((draftId, i) => ({
-          draftId,
-          scheduledAt: times ? times[i].toISOString() : null,
-        })),
-      );
-      jobDone(bulkResultSummary(result, times ? "Scheduled" : "Queued"));
-      setSelected(new Set());
-      setBulkScheduleOpen(false);
-      await reload();
-    } catch (e) { jobError(String(e)); setError(String(e)); }
-  }
-
-  if (channelId === null) { setVideos([]); return; }
+    if (channelId === null) { setVideos([]); return; }
     setLoading(true);
     try {
       setVideos(await api.listVideos(channelId, filter));
@@ -198,71 +182,145 @@ export default function Library({
     });
   }
 
-  async function downloadSelected() {
-    const items = selectedVideos;
-    if (items.length === 0 || busy) return;
-    jobStart("download", "Downloading", items.length);
-    try {
-      for (let i = 0; i < items.length; i++) {
-        jobProgress(i, items[i].title);
-        await api.downloadVideo(items[i].id);
-      }
-      jobDone(`Downloaded ${items.length} video${items.length === 1 ? "" : "s"}`);
-      await reload();
-    } catch (e) { jobError(String(e)); setError(String(e)); }
+  /** Jittered pause between bulk downloads so a batch doesn't trip
+   *  YouTube's 403 throttling (Settings: bulkDelaySecs, default 3s). */
+  async function pace() {
+    if (bulkDelaySecs > 0) await sleep(bulkDelaySecs * 1000 * (0.75 + Math.random() * 0.5));
   }
 
-  async function draftSelected() {
-    const items = selectedVideos;
+  function reportBulk(kind: BulkFailures["kind"], doneCount: number, failures: BulkFailure[], okLabel: string) {
+    if (failures.length === 0) {
+      setBulkFailures(null);
+      jobDone(okLabel);
+    } else {
+      setBulkFailures({ kind, items: failures, doneCount });
+      jobError(`${doneCount} done, ${failures.length} failed — see details below`);
+      // Keep failures selected so they're visible in the grid.
+      setSelected(new Set(failures.map((f) => f.video.id)));
+    }
+  }
+
+  async function downloadSelected(items: Video[] = selectedVideos) {
     if (items.length === 0 || busy) return;
+    setBulkFailures(null);
+    jobStart("download", "Downloading", items.length);
+    const failures: BulkFailure[] = [];
+    let done = 0;
+    let downloadedAny = false;
+    for (let i = 0; i < items.length; i++) {
+      const v = items[i];
+      jobProgress(i, v.title);
+      if (v.localPath) { done++; continue; } // already on disk
+      if (downloadedAny) await pace();
+      downloadedAny = true;
+      try {
+        await api.downloadVideo(v.id);
+        done++;
+      } catch (e) {
+        // Continue past failures: one throttled video must not abort
+        // the rest of the batch.
+        failures.push({ video: v, error: String(e), scheduledAt: null });
+      }
+    }
+    await reload();
+    reportBulk("download", done, failures,
+      `Downloaded ${done} video${done === 1 ? "" : "s"}`);
+    if (failures.length === 0) setSelected(new Set());
+  }
+
+  async function draftSelected(items: Video[] = selectedVideos) {
+    if (items.length === 0 || busy) return;
+    setBulkFailures(null);
     jobStart("draft", "Preparing drafts", items.length);
-    try {
-      for (let i = 0; i < items.length; i++) {
-        const v = items[i];
-        jobProgress(i, v.title);
-        if (!v.localPath) await api.downloadVideo(v.id);
+    const failures: BulkFailure[] = [];
+    let done = 0;
+    let downloadedAny = false;
+    for (let i = 0; i < items.length; i++) {
+      const v = items[i];
+      jobProgress(i, v.title);
+      try {
+        if (!v.localPath) {
+          if (downloadedAny) await pace();
+          downloadedAny = true;
+          await api.downloadVideo(v.id);
+        }
         await api.fetchVideoMeta(v.id).catch(() => undefined);
         await api.createDraft(v.id);
+        done++;
+      } catch (e) {
+        failures.push({ video: v, error: String(e), scheduledAt: null });
       }
-      jobDone(`${items.length} draft${items.length === 1 ? "" : "s"} ready in the editor`);
+    }
+    await reload();
+    reportBulk("draft", done, failures,
+      `${done} draft${done === 1 ? "" : "s"} ready in the editor`);
+    if (failures.length === 0) {
       setSelected(new Set());
       onOpenEditor();
-    } catch (e) { jobError(String(e)); setError(String(e)); }
+    }
   }
 
   /**
    * One-flow bulk post/schedule from the Library: download + draft each
    * selected video (in selection order), then bulk-enqueue the drafts.
-   * `times` null = post all now.
+   * `times` null = post all now. Individual failures are collected and
+   * reported; the rest still queue.
    */
-  async function draftAndQueue(times: Date[] | null) {
-    const items = selectedVideos;
+  async function draftAndQueue(times: Date[] | null, items: Video[] = selectedVideos) {
     if (items.length === 0 || busy) return;
     if (times === null) {
       const warning = await bulkPostCapWarning(items.length);
       if (warning && !window.confirm(warning)) return;
     }
+    setBulkFailures(null);
     jobStart("queue", times ? "Scheduling posts" : "Queueing posts", items.length);
-    try {
-      const draftIds: number[] = [];
-      for (let i = 0; i < items.length; i++) {
-        const v = items[i];
-        jobProgress(i, v.title);
-        if (!v.localPath) await api.downloadVideo(v.id);
+    const failures: BulkFailure[] = [];
+    const ready: { draftId: number; scheduledAt: string | null }[] = [];
+    let downloadedAny = false;
+    for (let i = 0; i < items.length; i++) {
+      const v = items[i];
+      const scheduledAt = times ? times[i].toISOString() : null;
+      jobProgress(i, v.title);
+      try {
+        if (!v.localPath) {
+          if (downloadedAny) await pace();
+          downloadedAny = true;
+          await api.downloadVideo(v.id);
+        }
         await api.fetchVideoMeta(v.id).catch(() => undefined);
-        draftIds.push((await api.createDraft(v.id)).id);
+        ready.push({ draftId: (await api.createDraft(v.id)).id, scheduledAt });
+      } catch (e) {
+        failures.push({ video: v, error: String(e), scheduledAt });
       }
-      const result = await api.bulkEnqueueDrafts(
-        draftIds.map((draftId, i) => ({
-          draftId,
-          scheduledAt: times ? times[i].toISOString() : null,
-        })),
-      );
-      jobDone(bulkResultSummary(result, times ? "Scheduled" : "Queued"));
-      setSelected(new Set());
-      setBulkScheduleOpen(false);
-      await reload();
-    } catch (e) { jobError(String(e)); setError(String(e)); }
+    }
+    let summary = "";
+    if (ready.length > 0) {
+      try {
+        const result = await api.bulkEnqueueDrafts(ready);
+        summary = bulkResultSummary(result, times ? "Scheduled" : "Queued");
+      } catch (e) {
+        setError(String(e));
+        summary = `Queueing failed: ${String(e)}`;
+      }
+    }
+    setBulkScheduleOpen(false);
+    await reload();
+    reportBulk("queue", ready.length, failures, summary || "Nothing queued");
+    if (failures.length === 0) setSelected(new Set());
+  }
+
+  function retryBulkFailures() {
+    if (!bulkFailures || busy) return;
+    const { kind, items } = bulkFailures;
+    const videos = items.map((f) => f.video);
+    if (kind === "download") void downloadSelected(videos);
+    else if (kind === "draft") void draftSelected(videos);
+    else {
+      const times = items.some((f) => f.scheduledAt)
+        ? items.map((f) => (f.scheduledAt ? new Date(f.scheduledAt) : new Date()))
+        : null;
+      void draftAndQueue(times, videos);
+    }
   }
 
   if (channelId === null) {
@@ -399,6 +457,34 @@ export default function Library({
       {error && (
         <div className="banner error" role="alert"><IconAlert size={16} /><span>{error}</span></div>
       )}
+      {bulkFailures && (
+        <div className="banner error" role="alert">
+          <IconAlert size={16} />
+          <span style={{ flex: 1, minWidth: 0 }}>
+            <strong>
+              {bulkFailures.doneCount} done, {bulkFailures.items.length} failed.
+            </strong>{" "}
+            The rest of the batch still went through.
+            <span style={{ display: "block", marginTop: 6 }}>
+              {bulkFailures.items.map((f) => (
+                <span key={f.video.id} style={{ display: "block", overflowWrap: "anywhere" }}>
+                  • {f.video.title} — {f.error}
+                </span>
+              ))}
+            </span>
+            <span style={{ display: "block", marginTop: 6 }}>
+              Full yt-dlp errors are in downloads.log in the app-data folder.
+              If you see HTTP 403, enable browser cookies in Settings.
+            </span>
+          </span>
+          <button disabled={busy} onClick={retryBulkFailures}>
+            <IconRefresh size={14} /> Retry failed
+          </button>
+          <button className="ghost" onClick={() => setBulkFailures(null)} aria-label="Dismiss">
+            <IconX size={15} />
+          </button>
+        </div>
+      )}
 
       {loading && videos.length === 0 ? (
         <div className="grid" aria-busy="true">
@@ -452,6 +538,11 @@ export default function Library({
                   {p && (p.status === "downloading" || p.status === "remuxing") && (
                     <>
                       <span className="progress"><span style={{ width: `${p.percent}%` }} /></span>
+                      {p.error && (
+                        <span className="progress-label" style={{ color: "var(--warn, #fbbf24)" }}>
+                          <span style={{ overflowWrap: "anywhere" }}>{p.error}</span>
+                        </span>
+                      )}
                       <span className="progress-label">
                         <span>{p.status === "remuxing" ? "Remuxing…" : `Downloading ${Math.round(p.percent)}%`}</span>
                         <span>{[p.speed, p.eta ? `ETA ${p.eta}` : null].filter(Boolean).join(" · ")}</span>

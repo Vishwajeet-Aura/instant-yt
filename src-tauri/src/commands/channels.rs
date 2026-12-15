@@ -1,6 +1,6 @@
 use crate::db::Db;
 use crate::models::{Channel, Video};
-use crate::sidecar::run_capture;
+use crate::sidecar::{cookie_args, run_capture};
 use rusqlite::params;
 use serde_json::Value;
 use tauri::State;
@@ -51,26 +51,36 @@ fn channel_row(conn: &rusqlite::Connection, id: i64) -> Result<Channel, String> 
     .map_err(|e| e.to_string())
 }
 
+fn cookies_browser(db: &Db) -> String {
+    db.0.lock()
+        .ok()
+        .and_then(|conn| crate::db::get_setting(&conn, "cookies_browser"))
+        .unwrap_or_else(|| "none".into())
+}
+
 async fn fetch_tab(
     app: &tauri::AppHandle,
     base_url: &str,
     tab: &str,
+    cookies: &str,
 ) -> Result<Value, String> {
     let url = format!("{base_url}/{tab}");
+    let mut args: Vec<String> = cookie_args(cookies);
+    args.extend([
+        "--flat-playlist".into(),
+        "-J".into(),
+        "--no-warnings".into(),
+        // Flat entries carry no date otherwise; this asks yt-dlp to
+        // approximate upload_date from YouTube's relative labels
+        // ("3 weeks ago"), which is what newest/oldest sorting uses.
+        "--extractor-args".into(),
+        "youtubetab:approximate_date".into(),
+        url,
+    ]);
     let out = run_capture(
         app,
         "yt-dlp",
-        &[
-            "--flat-playlist",
-            "-J",
-            "--no-warnings",
-            // Flat entries carry no date otherwise; this asks yt-dlp to
-            // approximate upload_date from YouTube's relative labels
-            // ("3 weeks ago"), which is what newest/oldest sorting uses.
-            "--extractor-args",
-            "youtubetab:approximate_date",
-            &url,
-        ],
+        &args.iter().map(|a| a.as_str()).collect::<Vec<_>>(),
     )
     .await?;
     serde_json::from_str(&out).map_err(|e| format!("yt-dlp returned invalid JSON: {e}"))
@@ -235,9 +245,10 @@ fn upsert_entries(
 
 async fn ingest(app: &tauri::AppHandle, db: &Db, url: &str) -> Result<Channel, String> {
     let base = normalize_channel_url(url);
-    let videos = fetch_tab(app, &base, "videos").await?;
+    let cookies = cookies_browser(db);
+    let videos = fetch_tab(app, &base, "videos", &cookies).await?;
     // Shorts tab may 404 for channels without Shorts — treat as empty.
-    let shorts = fetch_tab(app, &base, "shorts").await.unwrap_or(Value::Null);
+    let shorts = fetch_tab(app, &base, "shorts", &cookies).await.unwrap_or(Value::Null);
 
     let yt_channel_id = videos["channel_id"]
         .as_str()
@@ -396,7 +407,14 @@ pub async fn fetch_video_meta(
         .map_err(|e| e.to_string())?
     };
     let url = format!("https://www.youtube.com/watch?v={yt_id}");
-    let out = run_capture(&app, "yt-dlp", &["-J", "--no-warnings", &url]).await?;
+    let mut args: Vec<String> = cookie_args(&cookies_browser(&db));
+    args.extend(["-J".into(), "--no-warnings".into(), url]);
+    let out = run_capture(
+        &app,
+        "yt-dlp",
+        &args.iter().map(|a| a.as_str()).collect::<Vec<_>>(),
+    )
+    .await?;
     let meta: Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
     let description = meta["description"].as_str().map(|s| s.to_string());
     let tags: Vec<String> = meta["tags"]

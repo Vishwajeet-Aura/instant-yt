@@ -68,6 +68,31 @@ export default function SettingsView() {
             </select>
             <span className="field-hint">Applies to videos downloaded from now on.</span>
           </label>
+          <label className="field">
+            <span className="field-head">Use browser cookies for downloads</span>
+            <select value={settings.cookiesBrowser}
+              onChange={(e) => setSettings({ ...settings, cookiesBrowser: e.target.value as Settings["cookiesBrowser"] })}>
+              <option value="none">Off — no cookies</option>
+              <option value="chrome">Chrome</option>
+              <option value="edge">Edge</option>
+              <option value="firefox">Firefox</option>
+            </select>
+            <span className="field-hint">
+              Signed-in cookies stop most "HTTP Error 403" throttling on bulk
+              downloads. Chrome/Edge lock their cookie database while running —
+              close the browser fully before downloading, or use Firefox
+              (works while open). The browser must be signed in to YouTube.
+            </span>
+          </label>
+          <label className="field">
+            <span className="field-head">Pause between bulk downloads (seconds)</span>
+            <input type="number" min={0} max={30} value={settings.bulkDelaySecs}
+              onChange={(e) => setSettings({ ...settings, bulkDelaySecs: Number(e.target.value) })} />
+            <span className="field-hint">
+              Jittered ±25% so batches don't look like a bot. 3s is a good
+              default; 0 turns pacing off (more 403s).
+            </span>
+          </label>
         </div>
       </div>
 

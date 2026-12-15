@@ -13,6 +13,13 @@ pub fn open(app_data_dir: &PathBuf) -> Result<Db, String> {
         .map_err(|e| e.to_string())?;
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
     migrate(&conn)?;
+    // A download interrupted by app close/crash would otherwise sit in
+    // 'downloading' forever; mark it failed so it can be retried
+    // (yt-dlp resumes the .part file).
+    let _ = conn.execute(
+        "UPDATE videos SET state='failed' WHERE state='downloading'",
+        [],
+    );
     Ok(Db(Mutex::new(conn)))
 }
 

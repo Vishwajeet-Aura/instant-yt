@@ -20,6 +20,13 @@ pub fn get_settings(db: State<'_, Db>) -> Result<Settings, String> {
         comment_scope_granted: get_setting(&conn, "oauth_scopes")
             .map(|v| v.contains("youtube.force-ssl"))
             .unwrap_or(false),
+        cookies_browser: get_setting(&conn, "cookies_browser")
+            .filter(|v| ["none", "chrome", "edge", "firefox"].contains(&v.as_str()))
+            .unwrap_or(d.cookies_browser),
+        bulk_delay_secs: get_setting(&conn, "bulk_delay_secs")
+            .and_then(|v| v.parse::<i64>().ok())
+            .map(|v| v.clamp(0, 30))
+            .unwrap_or(d.bulk_delay_secs),
         oauth_client_id: get_setting(&conn, "oauth_client_id").unwrap_or_default(),
         oauth_client_secret: get_setting(&conn, "oauth_client_secret").unwrap_or_default(),
     })
@@ -32,6 +39,13 @@ pub fn save_settings(db: State<'_, Db>, settings: Settings) -> Result<Settings, 
     set_setting(&conn, "download_quality", &settings.download_quality)?;
     set_setting(&conn, "auto_comment_enabled", if settings.auto_comment_enabled { "1" } else { "0" })?;
     set_setting(&conn, "auto_comment_template", settings.auto_comment_template.trim())?;
+    let cookies = if ["none", "chrome", "edge", "firefox"].contains(&settings.cookies_browser.as_str()) {
+        settings.cookies_browser.as_str()
+    } else {
+        "none"
+    };
+    set_setting(&conn, "cookies_browser", cookies)?;
+    set_setting(&conn, "bulk_delay_secs", &settings.bulk_delay_secs.clamp(0, 30).to_string())?;
     set_setting(&conn, "oauth_client_id", settings.oauth_client_id.trim())?;
     set_setting(&conn, "oauth_client_secret", settings.oauth_client_secret.trim())?;
     drop(conn);

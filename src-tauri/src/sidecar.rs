@@ -46,6 +46,21 @@ pub fn yt_dlp_runtime_args(app: &tauri::AppHandle) -> Vec<String> {
     }
 }
 
+/// `--cookies-from-browser <browser>` when the user enabled browser
+/// cookies in Settings. Signed-in cookies make yt-dlp look like a real
+/// viewer and largely stop YouTube's 403 throttling of bulk downloads.
+/// "none"/unknown values produce no args. Note Chrome/Edge lock their
+/// cookie database while running — yt-dlp then errors and the download
+/// path surfaces a hint to close the browser or use Firefox.
+pub fn cookie_args(browser: &str) -> Vec<String> {
+    match browser {
+        "chrome" | "edge" | "firefox" | "brave" | "opera" | "vivaldi" | "chromium" => {
+            vec!["--cookies-from-browser".to_string(), browser.to_string()]
+        }
+        _ => Vec::new(),
+    }
+}
+
 pub async fn run_capture(
     app: &tauri::AppHandle,
     name: &str,

@@ -183,6 +183,10 @@ export interface Settings {
   autoCommentTemplate: string;
   /** Connected token has youtube.force-ssl (can post comments). */
   commentScopeGranted: boolean;
+  /** Browser yt-dlp pulls YouTube cookies from: stops most 403 throttling. */
+  cookiesBrowser: "none" | "chrome" | "edge" | "firefox";
+  /** Pause between bulk downloads, seconds (jittered ±25% in the UI). */
+  bulkDelaySecs: number;
   oauthClientId: string;
   oauthClientSecret: string;
 }

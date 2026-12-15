@@ -140,6 +140,13 @@ pub struct Settings {
     /// (required to post comments). Read-only from the UI's side:
     /// set at connect time from Google's granted-scope response.
     pub comment_scope_granted: bool,
+    /// Browser to pull YouTube cookies from for yt-dlp fetch/download:
+    /// "none" | "chrome" | "edge" | "firefox". Signed-in cookies stop
+    /// most 403 throttling on bulk downloads.
+    pub cookies_browser: String,
+    /// Pause between videos in a bulk download (seconds, jittered in
+    /// the UI) so a batch doesn't look like a bot to YouTube.
+    pub bulk_delay_secs: i64,
     pub oauth_client_id: String,
     pub oauth_client_secret: String,
 }
@@ -152,6 +159,8 @@ impl Default for Settings {
             auto_comment_enabled: true,
             auto_comment_template: "\u{1F6D2} Product link:\n{links}".into(),
             comment_scope_granted: false,
+            cookies_browser: "none".into(),
+            bulk_delay_secs: 3,
             oauth_client_id: String::new(),
             oauth_client_secret: String::new(),
         }
