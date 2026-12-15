@@ -1,3 +1,4 @@
+import logoB64 from "./logo.b64.txt?raw";
 import { useEffect, useState, type ReactElement } from "react";
 import { api } from "./api";
 import type { Channel } from "./types";
@@ -87,7 +88,7 @@ export default function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
-          <span className="brand-mark"><IconPlay size={17} /></span>
+          <img className="brand-logo" src={`data:image/png;base64,${logoB64.trim()}`} alt="instant-yt" />
           <span>
             <span className="brand-name">instant-yt</span>
             <br />
