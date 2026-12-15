@@ -4,9 +4,11 @@ import { api } from "../api";
 import type { Draft } from "../types";
 import {
   IconAlert, IconCheck, IconClock, IconEditor, IconFilm, IconGrip, IconImage,
-  IconSave, IconTrash, IconUpload,
+  IconSave, IconSend, IconTrash, IconUpload, IconX,
 } from "../icons";
-import { useJob } from "../state/job";
+import { jobDone, jobError, jobProgress, jobStart, useJob } from "../state/job";
+import { bulkPostCapWarning, bulkResultSummary } from "../state/bulkQueue";
+import BulkScheduleDialog from "../components/BulkScheduleDialog";
 import { useReorder } from "../state/useReorder";
 import Panel from "../components/Panel";
 import VideoEditPanel from "../components/VideoEditPanel";
@@ -42,6 +44,10 @@ export default function Editor() {
   const [grabbing, setGrabbing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [checked, setChecked] = useState<Set<number>>(new Set());
+  const [bulkScheduleOpen, setBulkScheduleOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const lastCheckedRef = useRef<number | null>(null);
   const job = useJob();
   const [railW, setRailW] = useState(() => loadNum("instant-yt-editor-rail-w", 272));
   const [rightW, setRightW] = useState(() => loadNum("instant-yt-editor-right-w", 340));
@@ -129,6 +135,7 @@ export default function Editor() {
         }
         return next;
       });
+      setChecked((c) => { const n = new Set(c); n.delete(d.id); return n; });
       setNotice("Draft removed.");
       setError(null);
     } catch (e) { setError(String(e)); }
@@ -192,6 +199,92 @@ export default function Editor() {
       setNotice(scheduledAt === null ? "Queued to post now." : "Added to scheduled queue.");
     } catch (e) { setError(String(e)); }
     finally { setQueueing(false); }
+  }
+
+  /* ---------- bulk selection / posting / scheduling ---------- */
+
+  const checkedDrafts = drafts.filter((d) => checked.has(d.id));
+
+  function toggleChecked(index: number, shiftKey: boolean) {
+    const draft = drafts[index];
+    if (!draft) return;
+    setChecked((prev) => {
+      const next = new Set(prev);
+      const target = !prev.has(draft.id);
+      if (shiftKey && lastCheckedRef.current !== null) {
+        const [a, b] = [Math.min(lastCheckedRef.current, index), Math.max(lastCheckedRef.current, index)];
+        for (let i = a; i <= b; i++) {
+          if (target) next.add(drafts[i].id); else next.delete(drafts[i].id);
+        }
+      } else if (target) next.add(draft.id);
+      else next.delete(draft.id);
+      return next;
+    });
+    lastCheckedRef.current = index;
+  }
+
+  /** Save the active draft first if it's in the batch (unsaved edits). */
+  async function saveActiveIfChecked() {
+    if (active && checked.has(active.id)) await api.saveDraft(active);
+  }
+
+  async function bulkEnqueue(times: (Date | null)[], verb: string) {
+    const items = checkedDrafts;
+    if (items.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    jobStart("queue", verb === "Queued" ? "Queueing posts" : "Scheduling posts", items.length);
+    try {
+      await saveActiveIfChecked();
+      jobProgress(items.length - 1, items[items.length - 1].title);
+      const result = await api.bulkEnqueueDrafts(
+        items.map((d, i) => ({
+          draftId: d.id,
+          scheduledAt: times[i] ? times[i]!.toISOString() : null,
+        })),
+      );
+      const summary = bulkResultSummary(result, verb);
+      jobDone(summary);
+      setNotice(summary + ". See Destination for the queue.");
+      setError(null);
+      setChecked(new Set());
+      setBulkScheduleOpen(false);
+    } catch (e) {
+      jobError(String(e));
+      setError(String(e));
+    } finally { setBulkBusy(false); }
+  }
+
+  async function bulkPostNow() {
+    if (checkedDrafts.length === 0 || bulkBusy) return;
+    const warning = await bulkPostCapWarning(checkedDrafts.length);
+    if (warning && !window.confirm(warning)) return;
+    await bulkEnqueue(checkedDrafts.map(() => null), "Queued");
+  }
+
+  async function bulkDelete() {
+    const items = checkedDrafts;
+    if (items.length === 0 || bulkBusy) return;
+    if (!window.confirm(
+      `Delete ${items.length} draft${items.length === 1 ? "" : "s"}? Downloaded files stay on disk; any queued uploads for them are removed too.`,
+    )) return;
+    setBulkBusy(true);
+    jobStart("queue", "Deleting drafts", items.length);
+    try {
+      const n = await api.deleteDrafts(items.map((d) => d.id));
+      jobDone(`Deleted ${n} draft${n === 1 ? "" : "s"}`);
+      setChecked(new Set());
+      if (activeId !== null && items.some((d) => d.id === activeId)) {
+        const remaining = drafts.filter((d) => !items.some((x) => x.id === d.id));
+        setActiveId(remaining[0]?.id ?? null);
+        setFrames([]);
+      }
+      await reload();
+      setNotice(`Deleted ${n} draft${n === 1 ? "" : "s"}.`);
+      setError(null);
+    } catch (e) {
+      jobError(String(e));
+      setError(String(e));
+    } finally { setBulkBusy(false); }
   }
 
   const jobBanner = job && (job.status === "running" || job.status === "error") ? (
@@ -270,11 +363,34 @@ export default function Editor() {
           }}
         />
         <div className="side-label">Drafts<span className="num">{drafts.length}</span></div>
-        {drafts.map((d) => (
+        <div className="rail-select-row">
+          <label className="check">
+            <input
+              type="checkbox" className="checkbox"
+              checked={checked.size === drafts.length && drafts.length > 0}
+              ref={(el) => { if (el) el.indeterminate = checked.size > 0 && checked.size < drafts.length; }}
+              onChange={(e) => setChecked(e.target.checked ? new Set(drafts.map((d) => d.id)) : new Set())}
+              aria-label="Select all drafts"
+            />
+            Select all
+          </label>
+          {checked.size > 0 && (
+            <span className="muted num">{checked.size} selected</span>
+          )}
+        </div>
+        {drafts.map((d, index) => (
           <div key={d.id}
             className={(d.id === activeId ? "draft-wrap active" : "draft-wrap") + draftReorder.rowClass(d)}
             {...draftReorder.rowProps(d)}>
             <span className="drag-grip" aria-hidden="true"><IconGrip size={14} /></span>
+            <input
+              type="checkbox" className="checkbox draft-check"
+              checked={checked.has(d.id)}
+              aria-label={`Select draft ${d.title || "(untitled)"} for bulk actions`}
+              title="Select for bulk post / schedule (Shift-click for a range)"
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => toggleChecked(index, (e.nativeEvent as MouseEvent).shiftKey)}
+            />
             <button className={d.id === activeId ? "draft active" : "draft"}
               title="Drag to reorder · Alt+↑/↓ moves"
               onClick={() => { setActiveId(d.id); setFrames([]); setNotice(null); }}>
@@ -494,6 +610,36 @@ export default function Editor() {
             </div>
           </div>
         </div>
+      )}
+
+      {checked.size > 0 && (
+        <div className="selection-dock bulk-dock">
+          <div className="selection-bar">
+            <span className="sel-count"><span>{checked.size}</span> selected</span>
+            <button className="ghost" disabled={bulkBusy} onClick={() => setChecked(new Set())}>
+              <IconX size={14} /> Clear
+            </button>
+            <button className="ghost danger" disabled={bulkBusy} onClick={() => void bulkDelete()}>
+              <IconTrash size={14} /> Delete selected
+            </button>
+            <button disabled={bulkBusy} onClick={() => setBulkScheduleOpen(true)}>
+              <IconClock size={15} /> Schedule bulk…
+            </button>
+            <button className="primary" disabled={bulkBusy} onClick={() => void bulkPostNow()}>
+              {bulkBusy ? <span className="spinner" /> : <IconSend size={15} />}
+              Post all now
+            </button>
+          </div>
+        </div>
+      )}
+
+      {bulkScheduleOpen && (
+        <BulkScheduleDialog
+          items={checkedDrafts.map((d) => ({ id: d.id, title: d.title }))}
+          busy={bulkBusy}
+          onCancel={() => setBulkScheduleOpen(false)}
+          onConfirm={(times) => void bulkEnqueue(times, "Scheduled")}
+        />
       )}
     </section>
   );

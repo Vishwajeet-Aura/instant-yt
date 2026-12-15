@@ -7,7 +7,7 @@ import { useSyncExternalStore } from "react";
  * Module-level state survives view unmount/remount (tab switches).
  */
 
-export type JobKind = "download" | "draft";
+export type JobKind = "download" | "draft" | "queue";
 export type JobStatus = "running" | "done" | "error";
 
 export interface JobState {

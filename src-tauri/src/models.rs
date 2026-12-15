@@ -68,6 +68,40 @@ pub struct QueueItem {
     pub created_at: String,
 }
 
+/// One entry of a bulk enqueue: a draft plus its (optional) schedule.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkEnqueueItem {
+    pub draft_id: i64,
+    pub scheduled_at: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkSkip {
+    pub draft_id: i64,
+    pub title: String,
+    pub reason: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkEnqueueResult {
+    pub queued: Vec<QueueItem>,
+    pub skipped: Vec<BulkSkip>,
+}
+
+/// Daily-cap snapshot so the UI can warn before a bulk post.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueStats {
+    pub uploads_per_day: i64,
+    pub done_today: i64,
+    /// Queued items already due (post-now or past schedule) ahead in line.
+    pub due_queued: i64,
+    pub scheduled_queued: i64,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Destination {

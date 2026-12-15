@@ -121,6 +121,22 @@ pub fn delete_draft(db: State<'_, Db>, draft_id: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// Bulk delete drafts in one transaction. Downloaded files stay on disk;
+/// queued uploads for these drafts cascade away with them.
+#[tauri::command]
+pub fn delete_drafts(db: State<'_, Db>, draft_ids: Vec<i64>) -> Result<i64, String> {
+    let mut conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut n = 0i64;
+    for id in &draft_ids {
+        n += tx
+            .execute("DELETE FROM drafts WHERE id=?1", [id])
+            .map_err(|e| e.to_string())? as i64;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(n)
+}
+
 /// Copy an uploaded image or extracted frame into app data as the draft
 /// thumbnail, normalised to 1280x720 JPEG via ffmpeg.
 #[tauri::command]

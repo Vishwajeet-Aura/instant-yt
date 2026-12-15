@@ -4,9 +4,11 @@ import { api } from "../api";
 import type { DownloadProgress, Video } from "../types";
 import { jobDone, jobError, jobProgress, jobStart, useJob } from "../state/job";
 import {
-  IconAlert, IconCheck, IconChevron, IconDownload, IconFilm, IconPlay,
-  IconRefresh, IconSend, IconX, IconZap,
+  IconAlert, IconCheck, IconChevron, IconClock, IconDownload, IconFilm, IconPlay,
+  IconRefresh, IconSend, IconUpload, IconX, IconZap,
 } from "../icons";
+import { bulkPostCapWarning, bulkResultSummary } from "../state/bulkQueue";
+import BulkScheduleDialog from "../components/BulkScheduleDialog";
 
 type Filter = "all" | "video" | "short";
 type Sort = "newest" | "oldest" | "views-desc" | "views-asc" | "duration-desc" | "duration-asc" | "title-asc" | "title-desc";
@@ -68,12 +70,48 @@ export default function Library({
   const [progress, setProgress] = useState<Record<number, DownloadProgress>>({});
   const [error, setError] = useState<string | null>(null);
   const [selOpen, setSelOpen] = useState(false);
+  const [bulkScheduleOpen, setBulkScheduleOpen] = useState(false);
   const selRef = useRef<HTMLDivElement>(null);
   const job = useJob();
   const busy = job?.status === "running";
 
   async function reload() {
-    if (channelId === null) { setVideos([]); return; }
+    /**
+   * One-flow bulk post/schedule from the Library: download + draft each
+   * selected video (in selection order), then bulk-enqueue the drafts.
+   * `times` null = post all now.
+   */
+  async function draftAndQueue(times: Date[] | null) {
+    const items = selectedVideos;
+    if (items.length === 0 || busy) return;
+    if (times === null) {
+      const warning = await bulkPostCapWarning(items.length);
+      if (warning && !window.confirm(warning)) return;
+    }
+    jobStart("queue", times ? "Scheduling posts" : "Queueing posts", items.length);
+    try {
+      const draftIds: number[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const v = items[i];
+        jobProgress(i, v.title);
+        if (!v.localPath) await api.downloadVideo(v.id);
+        await api.fetchVideoMeta(v.id).catch(() => undefined);
+        draftIds.push((await api.createDraft(v.id)).id);
+      }
+      const result = await api.bulkEnqueueDrafts(
+        draftIds.map((draftId, i) => ({
+          draftId,
+          scheduledAt: times ? times[i].toISOString() : null,
+        })),
+      );
+      jobDone(bulkResultSummary(result, times ? "Scheduled" : "Queued"));
+      setSelected(new Set());
+      setBulkScheduleOpen(false);
+      await reload();
+    } catch (e) { jobError(String(e)); setError(String(e)); }
+  }
+
+  if (channelId === null) { setVideos([]); return; }
     setLoading(true);
     try {
       setVideos(await api.listVideos(channelId, filter));
@@ -192,6 +230,41 @@ export default function Library({
     } catch (e) { jobError(String(e)); setError(String(e)); }
   }
 
+  /**
+   * One-flow bulk post/schedule from the Library: download + draft each
+   * selected video (in selection order), then bulk-enqueue the drafts.
+   * `times` null = post all now.
+   */
+  async function draftAndQueue(times: Date[] | null) {
+    const items = selectedVideos;
+    if (items.length === 0 || busy) return;
+    if (times === null) {
+      const warning = await bulkPostCapWarning(items.length);
+      if (warning && !window.confirm(warning)) return;
+    }
+    jobStart("queue", times ? "Scheduling posts" : "Queueing posts", items.length);
+    try {
+      const draftIds: number[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const v = items[i];
+        jobProgress(i, v.title);
+        if (!v.localPath) await api.downloadVideo(v.id);
+        await api.fetchVideoMeta(v.id).catch(() => undefined);
+        draftIds.push((await api.createDraft(v.id)).id);
+      }
+      const result = await api.bulkEnqueueDrafts(
+        draftIds.map((draftId, i) => ({
+          draftId,
+          scheduledAt: times ? times[i].toISOString() : null,
+        })),
+      );
+      jobDone(bulkResultSummary(result, times ? "Scheduled" : "Queued"));
+      setSelected(new Set());
+      setBulkScheduleOpen(false);
+      await reload();
+    } catch (e) { jobError(String(e)); setError(String(e)); }
+  }
+
   if (channelId === null) {
     return (
       <div className="empty">
@@ -301,11 +374,27 @@ export default function Library({
             <button disabled={busy} onClick={() => void downloadSelected()}>
               <IconDownload size={15} /> Download
             </button>
-            <button className="primary" disabled={busy} onClick={() => void draftSelected()}>
+            <button disabled={busy} onClick={() => void draftSelected()}>
               <IconSend size={15} /> Send to editor
+            </button>
+            <button disabled={busy} onClick={() => setBulkScheduleOpen(true)}
+              title="Download, draft and schedule all selected in one flow">
+              <IconClock size={15} /> Schedule selected…
+            </button>
+            <button className="primary" disabled={busy} onClick={() => void draftAndQueue(null)}
+              title="Download, draft and queue all selected to post now">
+              <IconUpload size={15} /> Post selected
             </button>
           </div>
         </div>
+      )}
+      {bulkScheduleOpen && (
+        <BulkScheduleDialog
+          items={selectedVideos.map((v) => ({ id: v.id, title: v.title }))}
+          busy={busy}
+          onCancel={() => setBulkScheduleOpen(false)}
+          onConfirm={(times) => void draftAndQueue(times)}
+        />
       )}
       {error && (
         <div className="banner error" role="alert"><IconAlert size={16} /><span>{error}</span></div>

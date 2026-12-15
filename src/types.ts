@@ -101,6 +101,29 @@ export interface QueueItem {
   createdAt: string;
 }
 
+export interface BulkEnqueueItem {
+  draftId: number;
+  scheduledAt: string | null;
+}
+
+export interface BulkSkip {
+  draftId: number;
+  title: string;
+  reason: string;
+}
+
+export interface BulkEnqueueResult {
+  queued: QueueItem[];
+  skipped: BulkSkip[];
+}
+
+export interface QueueStats {
+  uploadsPerDay: number;
+  doneToday: number;
+  dueQueued: number;
+  scheduledQueued: number;
+}
+
 export interface Destination {
   ytChannelId: string;
   title: string;

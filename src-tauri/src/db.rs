@@ -56,6 +56,17 @@ fn migrate(conn: &Connection) -> Result<(), String> {
             conn.execute_batch(ddl).map_err(|e| e.to_string())?;
         }
     }
+    // When an upload actually finished — the daily cap counts this, not
+    // created_at (enqueue time), or bulk items rolling past midnight
+    // would undercount against the next day's allowance.
+    if !table_columns(conn, "upload_queue")?.iter().any(|c| c == "completed_at") {
+        conn.execute_batch("ALTER TABLE upload_queue ADD COLUMN completed_at TEXT")
+            .map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            "UPDATE upload_queue SET completed_at = created_at WHERE status='done'",
+        )
+        .map_err(|e| e.to_string())?;
+    }
     // Manual drag-and-drop order. Backfill preserves the order each list
     // showed before the column existed; new rows append at the end.
     for (table, backfill) in [

@@ -688,3 +688,43 @@ tr.reorder-drop-after td { box-shadow: inset 0 -2px 0 0 var(--accent); }
 .draft { padding-left: 24px; }
 .channel { padding-left: 4px; }
 .queue .q-grip { width: 30px; padding-right: 0; }
+
+/* ---------- bulk post / schedule ---------- */
+.rail-select-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 2px 10px 8px; font-size: 13px;
+}
+.draft-wrap { display: flex; align-items: center; gap: 4px; }
+.draft-wrap .draft { flex: 1; min-width: 0; padding-left: 10px; }
+.draft-wrap .drag-grip { position: static; transform: none; }
+.draft-check { flex: none; opacity: 0.55; transition: opacity 0.15s var(--ease); }
+.draft-wrap:hover .draft-check, .draft-check:checked, .draft-check:focus-visible { opacity: 1; }
+.bulk-dock { z-index: 16; }
+.bulk-box { width: min(640px, 94vw); max-height: 88vh; display: flex; flex-direction: column; }
+.bulk-box .modal-head h3 { display: flex; align-items: center; gap: 9px; }
+.bulk-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 20px; }
+.bulk-controls .field { margin-bottom: 0; }
+.bulk-controls .field:last-child { grid-column: 1 / -1; }
+@media (max-width: 620px) { .bulk-controls { grid-template-columns: 1fr; } }
+.bulk-custom { display: inline-flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+.bulk-custom input { width: 84px; }
+.bulk-window { display: inline-flex; align-items: center; gap: 9px; margin-top: 10px; font-size: 13px; color: var(--muted); }
+.warn-text { color: var(--warn); }
+.bulk-preview-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  margin: 20px 0 8px; font-size: 13px; font-weight: 650;
+}
+.bulk-preview {
+  overflow-y: auto; min-height: 0; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--bg-raise); padding: 6px;
+}
+.bulk-preview-row {
+  display: flex; align-items: center; gap: 12px; padding: 7px 10px; border-radius: 9px;
+}
+.bulk-preview-row:hover { background: rgba(255, 255, 255, 0.04); }
+.bulk-preview-idx { flex: none; width: 26px; text-align: right; color: var(--faint); font-size: 12.5px; }
+.bulk-preview-title {
+  flex: 1; min-width: 0; font-size: 13px; font-weight: 550; line-height: 1.4;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.bulk-preview-time { flex: none; font-size: 12.5px; color: var(--accent); font-weight: 600; }

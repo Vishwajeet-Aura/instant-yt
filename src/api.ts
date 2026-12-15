@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  Channel, Destination, Draft, DraftMediaInfo, QueueItem, Settings, Video, VideoEditSettings,
+  BulkEnqueueItem, BulkEnqueueResult, Channel, Destination, Draft, DraftMediaInfo, QueueItem, QueueStats, Settings, Video, VideoEditSettings,
 } from "./types";
 
 /**
@@ -37,6 +37,7 @@ export const api = {
   createDraft: (videoId: number) => call<Draft>("create_draft", { videoId }),
   saveDraft: (draft: Draft) => call<Draft>("save_draft", { draft }),
   deleteDraft: (draftId: number) => call<void>("delete_draft", { draftId }),
+  deleteDrafts: (draftIds: number[]) => call<number>("delete_drafts", { draftIds }),
   reorderDrafts: (ids: number[]) => call<void>("reorder_drafts", { ids }),
   setDraftThumbnail: (draftId: number, sourcePath: string) =>
     call<Draft>("set_draft_thumbnail", { draftId, sourcePath }),
@@ -59,6 +60,10 @@ export const api = {
   removeQueueItem: (queueId: number) => call<void>("remove_queue_item", { queueId }),
   retryQueueItem: (queueId: number) => call<QueueItem>("retry_queue_item", { queueId }),
   reorderQueue: (ids: number[]) => call<void>("reorder_queue", { ids }),
+  bulkEnqueueDrafts: (items: BulkEnqueueItem[]) =>
+    call<BulkEnqueueResult>("bulk_enqueue_drafts", { items }),
+  queueStats: () => call<QueueStats>("queue_stats"),
+  clearQueued: () => call<number>("clear_queued"),
 
   // Settings / maintenance
   getSettings: () => call<Settings>("get_settings"),

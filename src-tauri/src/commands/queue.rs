@@ -1,5 +1,5 @@
 use crate::db::Db;
-use crate::models::QueueItem;
+use crate::models::{BulkEnqueueItem, BulkEnqueueResult, BulkSkip, QueueItem, QueueStats};
 use rusqlite::params;
 use tauri::State;
 
@@ -45,6 +45,14 @@ pub fn list_queue(db: State<'_, Db>) -> Result<Vec<QueueItem>, String> {
 
 fn enqueue(db: &Db, draft_id: i64, scheduled_at: Option<String>) -> Result<QueueItem, String> {
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    enqueue_conn(&conn, draft_id, scheduled_at)
+}
+
+fn enqueue_conn(
+    conn: &rusqlite::Connection,
+    draft_id: i64,
+    scheduled_at: Option<String>,
+) -> Result<QueueItem, String> {
     // A draft must have a downloaded file before it can upload.
     let (local, draft_order): (Option<String>, i64) = conn
         .query_row(
@@ -81,7 +89,7 @@ fn enqueue(db: &Db, draft_id: i64, scheduled_at: Option<String>) -> Result<Queue
         [draft_id],
     )
     .map_err(|e| e.to_string())?;
-    queue_row(&conn, id)
+    queue_row(conn, id)
 }
 
 #[tauri::command]
@@ -97,6 +105,73 @@ pub fn enqueue_draft(
 #[tauri::command]
 pub fn post_now(db: State<'_, Db>, draft_id: i64) -> Result<QueueItem, String> {
     enqueue(&db, draft_id, None)
+}
+
+/// Bulk post / bulk schedule: enqueue many drafts in ONE transaction, in
+/// the order given (rail order from the UI). Drafts that are already
+/// queued/uploading or have no downloaded file are skipped and reported,
+/// never double-queued — the duplicate guard is the same as single enqueue.
+#[tauri::command]
+pub fn bulk_enqueue_drafts(
+    db: State<'_, Db>,
+    items: Vec<BulkEnqueueItem>,
+) -> Result<BulkEnqueueResult, String> {
+    let mut conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut queued = Vec::new();
+    let mut skipped = Vec::new();
+    for item in &items {
+        match enqueue_conn(&tx, item.draft_id, item.scheduled_at.clone()) {
+            Ok(q) => queued.push(q),
+            Err(reason) => {
+                let title: String = tx
+                    .query_row("SELECT title FROM drafts WHERE id=?1", [item.draft_id], |r| r.get(0))
+                    .unwrap_or_else(|_| "(deleted draft)".into());
+                skipped.push(BulkSkip { draft_id: item.draft_id, title, reason });
+            }
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(BulkEnqueueResult { queued, skipped })
+}
+
+#[tauri::command]
+pub fn queue_stats(db: State<'_, Db>) -> Result<QueueStats, String> {
+    let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    let uploads_per_day = crate::db::get_setting(&conn, "uploads_per_day")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
+    let count = |sql: &str| -> i64 {
+        conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0)
+    };
+    Ok(QueueStats {
+        uploads_per_day,
+        done_today: count(
+            "SELECT COUNT(*) FROM upload_queue
+             WHERE status='done' AND date(completed_at,'localtime')=date('now','localtime')",
+        ),
+        due_queued: count(
+            "SELECT COUNT(*) FROM upload_queue
+             WHERE status='queued'
+               AND (scheduled_at IS NULL OR datetime(scheduled_at) <= datetime('now'))",
+        ),
+        scheduled_queued: count(
+            "SELECT COUNT(*) FROM upload_queue
+             WHERE status='queued' AND scheduled_at IS NOT NULL
+               AND datetime(scheduled_at) > datetime('now')",
+        ),
+    })
+}
+
+/// Remove every not-yet-started queue item (bulk-scheduled cleanup).
+/// Uploading/done/failed rows are untouched.
+#[tauri::command]
+pub fn clear_queued(db: State<'_, Db>) -> Result<i64, String> {
+    let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    let n = conn
+        .execute("DELETE FROM upload_queue WHERE status='queued'", [])
+        .map_err(|e| e.to_string())?;
+    Ok(n as i64)
 }
 
 #[tauri::command]
@@ -129,7 +204,7 @@ pub fn retry_queue_item(db: State<'_, Db>, queue_id: i64) -> Result<QueueItem, S
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
     let changed = conn
         .execute(
-            "UPDATE upload_queue SET status='queued', scheduled_at=NULL, error=NULL
+            "UPDATE upload_queue SET status='queued', scheduled_at=NULL, error=NULL, completed_at=NULL
              WHERE id=?1 AND status='failed'",
             [queue_id],
         )
@@ -174,7 +249,8 @@ async fn run_due(db: &Db) -> Result<(), String> {
         let done_today: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM upload_queue
-                 WHERE status='done' AND date(created_at)=date('now')",
+                 WHERE status='done'
+                   AND date(completed_at,'localtime')=date('now','localtime')",
                 [],
                 |r| r.get(0),
             )
@@ -244,7 +320,7 @@ async fn run_due(db: &Db) -> Result<(), String> {
         Ok(yt_id) => {
             let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
             let _ = conn.execute(
-                "UPDATE upload_queue SET status='done', yt_video_id=?1, error=NULL WHERE id=?2",
+                "UPDATE upload_queue SET status='done', yt_video_id=?1, error=NULL, completed_at=datetime('now') WHERE id=?2",
                 params![yt_id, queue_id],
             );
             let _ = conn.execute(

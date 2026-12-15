@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { Destination, QueueItem } from "../types";
+import type { Destination, QueueItem, QueueStats } from "../types";
 import { useReorder } from "../state/useReorder";
 import {
   IconAlert, IconExternal, IconGrip, IconRefresh, IconTrash, IconUpload,
@@ -12,6 +12,7 @@ export default function DestinationView() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [stats, setStats] = useState<QueueStats | null>(null);
 
   async function reload() {
     try {
@@ -21,6 +22,7 @@ export default function DestinationView() {
         api.refreshDestination().then((fresh) => { if (fresh) setDest(fresh); }).catch(() => {});
       }
       setQueue(await api.listQueue());
+      setStats(await api.queueStats().catch(() => null));
       setError(null);
     } catch (e) { setError(String(e)); }
     finally { setLoading(false); }
@@ -92,6 +94,22 @@ export default function DestinationView() {
 
       <div className="section-head">
         <h3>Upload queue{queue.length > 0 && <span className="muted num"> · {queue.length}</span>}</h3>
+        {stats && (
+          <span className="muted num" title="Daily pacing cap (Settings). Queued items beyond today's allowance roll to following days automatically.">
+            {stats.doneToday} of {stats.uploadsPerDay} posted today
+            {stats.scheduledQueued > 0 ? ` · ${stats.scheduledQueued} scheduled` : ""}
+          </span>
+        )}
+        <span className="spacer" />
+        {queue.some((q) => q.status === "queued") && (
+          <button className="ghost danger" onClick={() => {
+            const n = queue.filter((q) => q.status === "queued").length;
+            if (!window.confirm(`Remove all ${n} queued item${n === 1 ? "" : "s"}? Uploading, done and failed items stay.`)) return;
+            void api.clearQueued().then(reload).catch((e) => setError(String(e)));
+          }}>
+            <IconTrash size={15} /> Clear queued
+          </button>
+        )}
         <button className="ghost" onClick={() => void reload()}>
           <IconRefresh size={15} /> Refresh
         </button>
