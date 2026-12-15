@@ -612,7 +612,7 @@ function Linkified({ text }: { text: string }) {
     <>
       {parts.map((part, i) =>
         /^https?:\/\//.test(part) ? (
-          <a key={i} href={part.replace(/[.,;:!?)]+$/, "")} target="_blank" rel="noreferrer">
+          <a key={i} href={part.replace(/[.,;:!?)]+$/, "")} onClick={(e) => { e.preventDefault(); void api.openUrl(part.replace(/[.,;:!?)]+$/, "")); }}>
             {part}
           </a>
         ) : (

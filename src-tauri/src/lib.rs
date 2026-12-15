@@ -19,6 +19,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::open_url::open_url,
             commands::channels::add_channel,
             commands::channels::refresh_channel,
             commands::channels::list_channels,

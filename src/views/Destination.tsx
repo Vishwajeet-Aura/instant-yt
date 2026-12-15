@@ -215,7 +215,7 @@ export default function DestinationView() {
                     <span className={pillClass(q.status)} style={{ marginLeft: 0 }}>{statusLabel(q)}</span>
                     {q.ytVideoId && (
                       <>{" "}
-                        <a href={`https://youtu.be/${q.ytVideoId}`} target="_blank" rel="noreferrer">
+                        <a href={`https://youtu.be/${q.ytVideoId}`} onClick={(e) => { e.preventDefault(); void api.openUrl(`https://youtu.be/${q.ytVideoId}`); }}>
                           Watch <IconExternal size={12} />
                         </a>
                       </>

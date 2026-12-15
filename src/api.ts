@@ -16,6 +16,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 }
 
 export const api = {
+  openUrl: (url: string) => call<void>("open_url", { url }),
   // Channels / library
   listChannels: () => call<Channel[]>("list_channels"),
   addChannel: (url: string) => call<Channel>("add_channel", { url }),

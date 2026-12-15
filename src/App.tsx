@@ -46,6 +46,19 @@ export default function App() {
 
   useEffect(() => { void reloadChannels(); }, []);
   useEffect(() => { initUploadListener(); }, []);
+  // External links open in the system browser (webview ignores _blank).
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      const a = (e.target as HTMLElement).closest?.("a[href]");
+      const href = a?.getAttribute("href") ?? "";
+      if (/^https?:\/\//.test(href)) {
+        e.preventDefault();
+        void api.openUrl(href);
+      }
+    };
+    document.addEventListener("click", onClick);
+    return () => document.removeEventListener("click", onClick);
+  }, []);
 
   async function addChannel() {
     if (!newUrl.trim()) return;
