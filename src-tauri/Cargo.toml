@@ -1,0 +1,32 @@
+[package]
+name = "instant-yt"
+version = "0.1.0"
+description = "Merge selected videos and Shorts from multiple YouTube channels into one destination channel"
+authors = ["Vishwajeet-Aura"]
+edition = "2021"
+
+[lib]
+name = "instant_yt_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-shell = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
+chrono = "0.4"
+rand = "0.8"
+sha2 = "0.10"
+base64 = "0.22"
+urlencoding = "2"
+tiny_http = "0.12"
+open = "5"
+keyring = "3"
+futures-util = "0.3"

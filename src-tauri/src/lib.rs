@@ -1,0 +1,50 @@
+mod commands;
+mod db;
+mod media_server;
+mod models;
+mod sidecar;
+
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_shell::init())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            let database = db::open(&data_dir).map_err(|e| e.to_string())?;
+            app.manage(database);
+            media_server::start();
+            commands::queue::start_worker(app.handle().clone());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::channels::add_channel,
+            commands::channels::refresh_channel,
+            commands::channels::list_channels,
+            commands::channels::remove_channel,
+            commands::channels::list_videos,
+            commands::channels::fetch_video_meta,
+            commands::download::download_video,
+            commands::download::extract_frames,
+            commands::download::preview_url,
+            commands::drafts::list_drafts,
+            commands::drafts::create_draft,
+            commands::drafts::save_draft,
+            commands::drafts::delete_draft,
+            commands::drafts::set_draft_thumbnail,
+            commands::auth::connect_destination,
+            commands::auth::get_destination,
+            commands::auth::disconnect_destination,
+            commands::queue::list_queue,
+            commands::queue::enqueue_draft,
+            commands::queue::post_now,
+            commands::queue::remove_queue_item,
+            commands::settings::get_settings,
+            commands::settings::save_settings,
+            commands::settings::update_yt_dlp,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running instant-yt");
+}

@@ -1,0 +1,202 @@
+use crate::db::Db;
+use crate::models::QueueItem;
+use rusqlite::params;
+use tauri::State;
+
+fn queue_row(conn: &rusqlite::Connection, id: i64) -> Result<QueueItem, String> {
+    conn.query_row(
+        "SELECT q.id, q.draft_id, d.title, q.scheduled_at, q.status, q.attempts,
+                q.yt_video_id, q.error, q.created_at
+         FROM upload_queue q JOIN drafts d ON d.id=q.draft_id WHERE q.id=?1",
+        [id],
+        |r| {
+            Ok(QueueItem {
+                id: r.get(0)?,
+                draft_id: r.get(1)?,
+                video_title: r.get(2)?,
+                scheduled_at: r.get(3)?,
+                status: r.get(4)?,
+                attempts: r.get(5)?,
+                yt_video_id: r.get(6)?,
+                error: r.get(7)?,
+                created_at: r.get(8)?,
+            })
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_queue(db: State<'_, Db>) -> Result<Vec<QueueItem>, String> {
+    let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    let mut stmt = conn
+        .prepare("SELECT id FROM upload_queue ORDER BY COALESCE(scheduled_at, created_at)")
+        .map_err(|e| e.to_string())?;
+    let ids: Vec<i64> = stmt
+        .query_map([], |r| r.get(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    ids.iter().map(|id| queue_row(&conn, *id)).collect()
+}
+
+fn enqueue(db: &Db, draft_id: i64, scheduled_at: Option<String>) -> Result<QueueItem, String> {
+    let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    // A draft must have a downloaded file before it can upload.
+    let local: Option<String> = conn
+        .query_row(
+            "SELECT v.local_path FROM drafts d JOIN videos v ON v.id=d.video_id WHERE d.id=?1",
+            [draft_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if local.is_none() {
+        return Err("download the video before queueing it".into());
+    }
+    conn.execute(
+        "INSERT INTO upload_queue(draft_id, scheduled_at) VALUES(?1,?2)",
+        params![draft_id, scheduled_at],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = conn.last_insert_rowid();
+    conn.execute(
+        "UPDATE videos SET state='queued' WHERE id=(SELECT video_id FROM drafts WHERE id=?1)",
+        [draft_id],
+    )
+    .map_err(|e| e.to_string())?;
+    queue_row(&conn, id)
+}
+
+#[tauri::command]
+pub fn enqueue_draft(
+    db: State<'_, Db>,
+    draft_id: i64,
+    scheduled_at: Option<String>,
+) -> Result<QueueItem, String> {
+    enqueue(&db, draft_id, scheduled_at)
+}
+
+/// Post now = queue with no schedule; the worker picks it up immediately.
+#[tauri::command]
+pub fn post_now(db: State<'_, Db>, draft_id: i64) -> Result<QueueItem, String> {
+    enqueue(&db, draft_id, None)
+}
+
+#[tauri::command]
+pub fn remove_queue_item(db: State<'_, Db>, queue_id: i64) -> Result<(), String> {
+    let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    conn.execute("DELETE FROM upload_queue WHERE id=?1", [queue_id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Background worker: every 30s, upload due items while respecting the
+/// per-day pacing cap. Runs while the app is open (tray mode later).
+pub fn start_worker(app: tauri::AppHandle) {
+    use tauri::Manager;
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            let db = app.state::<Db>();
+            let _ = run_due(&db).await;
+        }
+    });
+}
+
+async fn run_due(db: &Db) -> Result<(), String> {
+    let (cap, done_today, due_id): (i64, i64, Option<i64>) = {
+        let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+        let cap = crate::db::get_setting(&conn, "uploads_per_day")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20);
+        let done_today: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM upload_queue
+                 WHERE status='done' AND date(created_at)=date('now')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let due_id: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM upload_queue
+                 WHERE status='queued'
+                   AND (scheduled_at IS NULL OR scheduled_at <= datetime('now'))
+                 ORDER BY COALESCE(scheduled_at, created_at) LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        (cap, done_today, due_id)
+    };
+    if done_today >= cap {
+        return Ok(());
+    }
+    let Some(queue_id) = due_id else { return Ok(()) };
+
+    let job = {
+        let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+        conn.execute(
+            "UPDATE upload_queue SET status='uploading', attempts=attempts+1 WHERE id=?1",
+            [queue_id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT q.draft_id, d.title, d.description, d.tags_json, d.links_json,
+                    d.privacy, d.category_id, d.made_for_kids, d.thumb_path,
+                    v.local_path, q.resumable_session_url
+             FROM upload_queue q
+             JOIN drafts d ON d.id=q.draft_id
+             JOIN videos v ON v.id=d.video_id
+             WHERE q.id=?1",
+            [queue_id],
+            |r| {
+                let tags_json: String = r.get(3)?;
+                let links_json: String = r.get(4)?;
+                let links: Vec<String> = serde_json::from_str(&links_json).unwrap_or_default();
+                let mut description: String = r.get(2)?;
+                if !links.is_empty() {
+                    description.push_str("\n\n");
+                    description.push_str(&links.join("\n"));
+                }
+                Ok(crate::commands::upload::UploadJob {
+                    queue_id,
+                    draft_id: r.get(0)?,
+                    title: r.get(1)?,
+                    description,
+                    tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+                    privacy: r.get(5)?,
+                    category_id: r.get(6)?,
+                    made_for_kids: r.get::<_, i64>(7)? != 0,
+                    thumb_path: r.get(8)?,
+                    local_path: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                    session_url: r.get(10)?,
+                })
+            },
+        )
+        .map_err(|e| e.to_string())?
+    };
+
+    match crate::commands::upload::upload_draft(db, &job).await {
+        Ok(yt_id) => {
+            let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+            let _ = conn.execute(
+                "UPDATE upload_queue SET status='done', yt_video_id=?1, error=NULL WHERE id=?2",
+                params![yt_id, queue_id],
+            );
+            let _ = conn.execute(
+                "UPDATE videos SET state='uploaded'
+                 WHERE id=(SELECT video_id FROM drafts WHERE id=?1)",
+                [job.draft_id],
+            );
+        }
+        Err(e) => {
+            let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+            let _ = conn.execute(
+                "UPDATE upload_queue SET status='failed', error=?1 WHERE id=?2",
+                params![e, queue_id],
+            );
+        }
+    }
+    Ok(())
+}

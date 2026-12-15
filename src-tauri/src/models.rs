@@ -1,0 +1,104 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Channel {
+    pub id: i64,
+    pub yt_channel_id: String,
+    pub handle: Option<String>,
+    pub title: String,
+    pub avatar_url: Option<String>,
+    pub video_count: i64,
+    pub short_count: i64,
+    pub added_at: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Video {
+    pub id: i64,
+    pub channel_id: i64,
+    pub yt_video_id: String,
+    pub kind: String,
+    pub title: String,
+    pub duration_s: Option<f64>,
+    pub view_count: Option<i64>,
+    pub published_at: Option<String>,
+    pub thumb_url: Option<String>,
+    pub description: Option<String>,
+    pub tags: Vec<String>,
+    pub state: String,
+    pub local_path: Option<String>,
+    pub source_url: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Draft {
+    pub id: i64,
+    pub video_id: i64,
+    pub title: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    pub links: Vec<String>,
+    pub thumb_path: Option<String>,
+    pub trim_start_s: Option<f64>,
+    pub trim_end_s: Option<f64>,
+    pub privacy: String,
+    pub category_id: String,
+    pub made_for_kids: bool,
+    pub updated_at: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueItem {
+    pub id: i64,
+    pub draft_id: i64,
+    pub video_title: String,
+    pub scheduled_at: Option<String>,
+    pub status: String,
+    pub attempts: i64,
+    pub yt_video_id: Option<String>,
+    pub error: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Destination {
+    pub yt_channel_id: String,
+    pub title: String,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub uploads_per_day: i64,
+    pub download_quality: String,
+    pub oauth_client_id: String,
+    pub oauth_client_secret: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            uploads_per_day: 20,
+            download_quality: "h264".into(),
+            oauth_client_id: String::new(),
+            oauth_client_secret: String::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgress {
+    pub video_id: i64,
+    pub percent: f64,
+    pub speed: Option<String>,
+    pub eta: Option<String>,
+    pub status: String,
+    pub error: Option<String>,
+}
