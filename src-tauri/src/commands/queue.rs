@@ -105,7 +105,7 @@ pub fn start_worker(app: tauri::AppHandle) {
                     "UPDATE upload_queue SET status='queued' WHERE status='uploading'",
                     [],
                 );
-            }
+            };
         }
         loop {
             let db = app.state::<Db>();

@@ -83,9 +83,12 @@ fn handle(request: tiny_http::Request, allowed_root: &std::path::Path) {
                     )
                     .unwrap(),
                 ];
-                let _ = request.respond(
-                    tiny_http::Response::from_data(buf).with_status_code(206).with_headers(headers),
-                );
+                let mut response =
+                    tiny_http::Response::from_data(buf).with_status_code(206);
+                for header in headers {
+                    response.add_header(header);
+                }
+                let _ = request.respond(response);
                 return;
             }
         }
@@ -94,5 +97,9 @@ fn handle(request: tiny_http::Request, allowed_root: &std::path::Path) {
         tiny_http::Header::from_bytes(&b"Content-Type"[..], mime.as_bytes()).unwrap(),
         tiny_http::Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap(),
     ];
-    let _ = request.respond(tiny_http::Response::from_file(file).with_headers(headers));
+    let mut response = tiny_http::Response::from_file(file);
+    for header in headers {
+        response.add_header(header);
+    }
+    let _ = request.respond(response);
 }
