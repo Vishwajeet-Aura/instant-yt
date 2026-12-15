@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "fetch-sidecars": "node scripts/fetch-sidecars.mjs"
+    "fetch-sidecars": "node scripts/fetch-sidecars.mjs",
+    "ensure-icons": "node scripts/ensure-icons.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

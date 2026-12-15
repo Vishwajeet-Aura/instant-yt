@@ -60,6 +60,7 @@ Prerequisites:
 ```bash
 npm install
 npm run fetch-sidecars   # downloads yt-dlp, ffmpeg, ffprobe, deno
+npm run ensure-icons     # regenerates the icon set if it is missing
 npm run tauri dev
 ```
 
@@ -71,8 +72,17 @@ target-triple suffix Tauri expects, e.g.
 ffmpeg archive is ~100 MB, so the first fetch takes a while; re-running
 skips binaries already present (delete one to force a re-download).
 
-App icons are committed under `src-tauri/icons/`. To replace them, drop
-a 1024×1024 PNG somewhere and run `npm run tauri icon <that.png>`.
+App icons live under `src-tauri/icons/`. If a clone is missing them,
+`npm run ensure-icons` regenerates the full set from the source icon
+kept as base64 text in `assets/icon.png.b64`. To replace the icon,
+drop a 1024×1024 PNG somewhere and run
+`npm run tauri icon <that.png>` (then refresh `assets/icon.png.b64`
+from the new source so fresh clones match).
+
+Every push to `main` also runs the **Windows check** GitHub Actions
+workflow: sidecars + icons + frontend build + `cargo check` on a
+Windows runner, so Rust compile errors surface in CI first. The
+resolved `Cargo.lock` is uploaded as a workflow artifact.
 
 First Rust build compiles the whole dependency tree and takes several
 minutes; later builds are incremental. After the first successful
