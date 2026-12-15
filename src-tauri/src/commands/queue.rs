@@ -314,9 +314,15 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
                 let links_json: String = r.get(4)?;
                 let links: Vec<String> = serde_json::from_str(&links_json).unwrap_or_default();
                 let mut description: String = r.get(2)?;
-                if !links.is_empty() {
+                // Extracted links stay in the description too; only
+                // append ones not already present (no duplicates).
+                let extra: Vec<&String> =
+                    links.iter().filter(|l| !description.contains(l.as_str())).collect();
+                if !extra.is_empty() {
                     description.push_str("\n\n");
-                    description.push_str(&links.join("\n"));
+                    description.push_str(
+                        &extra.iter().map(|l| l.as_str()).collect::<Vec<_>>().join("\n"),
+                    );
                 }
                 Ok(crate::commands::upload::UploadJob {
                     queue_id,

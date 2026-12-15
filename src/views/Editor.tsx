@@ -495,7 +495,12 @@ export default function Editor() {
                     <textarea rows={3} value={active.links.join("\n")}
                       placeholder={"https://…\nhttps://…"}
                       onChange={(e) => patch({ links: e.target.value.split("\n").filter(Boolean) })} />
-                    <span className="field-hint">One per line. Appended to the description on upload.</span>
+                    <span className="field-hint">
+                      One per line. {active.links.length > 0
+                        ? `${active.links.length} link${active.links.length === 1 ? "" : "s"} extracted from the original description. `
+                        : ""}
+                      Appended on upload only if not already in the description.
+                    </span>
                   </label>
                   <label className="field" style={{ marginBottom: 0 }}>
                     <span className="field-head">Tags

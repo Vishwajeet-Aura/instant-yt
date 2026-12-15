@@ -420,6 +420,21 @@ pub async fn fetch_video_meta(
             ],
         )
         .map_err(|e| e.to_string())?;
+        // Draft already exists but links field empty (meta arrived
+        // after draft creation): extract embedded links into it.
+        if let Some(desc) = &description {
+            let links = crate::commands::drafts::extract_links(desc);
+            if !links.is_empty() {
+                let _ = conn.execute(
+                    "UPDATE drafts SET links_json=?1
+                     WHERE video_id=?2 AND (links_json IS NULL OR links_json='[]' OR links_json='')",
+                    params![
+                        serde_json::to_string(&links).unwrap_or_else(|_| "[]".into()),
+                        video_id
+                    ],
+                );
+            }
+        }
     }
     let videos = list_videos(db, channel_id, "all".into())?;
     videos

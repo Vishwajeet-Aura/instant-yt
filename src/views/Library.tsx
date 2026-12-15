@@ -479,17 +479,22 @@ export default function Library({
                 <IconX size={18} />
               </button>
             </div>
-            {preview.localPath ? (
-              <LocalPlayer videoId={preview.id} short={preview.kind === "short"} />
-            ) : (
-              <iframe
-                className={preview.kind === "short" ? "short" : undefined}
-                title={preview.title}
-                src={`https://www.youtube-nocookie.com/embed/${preview.ytVideoId}`}
-                allow="accelerometer; autoplay; encrypted-media; picture-in-picture"
-                allowFullScreen
-              />
-            )}
+            <div className="preview-layout">
+              <div className="preview-player">
+                {preview.localPath ? (
+                  <LocalPlayer videoId={preview.id} short={preview.kind === "short"} />
+                ) : (
+                  <iframe
+                    className={preview.kind === "short" ? "short" : undefined}
+                    title={preview.title}
+                    src={`https://www.youtube-nocookie.com/embed/${preview.ytVideoId}`}
+                    allow="accelerometer; autoplay; encrypted-media; picture-in-picture"
+                    allowFullScreen
+                  />
+                )}
+              </div>
+              <PreviewDescription video={preview} />
+            </div>
             <div className="modal-foot">
               <span className="muted">
                 {[fmtViews(preview.viewCount), fmtDate(preview.publishedAt),
@@ -507,6 +512,60 @@ export default function Library({
         </div>
       )}
     </section>
+  );
+}
+
+function Linkified({ text }: { text: string }) {
+  const parts = text.split(/(https?:\/\/[^\s<>"']+)/g);
+  return (
+    <>
+      {parts.map((part, i) =>
+        /^https?:\/\//.test(part) ? (
+          <a key={i} href={part.replace(/[.,;:!?)]+$/, "")} target="_blank" rel="noreferrer">
+            {part}
+          </a>
+        ) : (
+          <span key={i}>{part}</span>
+        ))}
+    </>
+  );
+}
+
+function PreviewDescription({ video }: { video: Video }) {
+  const [meta, setMeta] = useState<Video | null>(video.description !== null ? video : null);
+  const [loading, setLoading] = useState(video.description === null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (video.description !== null) { setMeta(video); setLoading(false); return; }
+    let live = true;
+    setLoading(true);
+    api.fetchVideoMeta(video.id)
+      .then((v) => { if (live) { setMeta(v); setLoading(false); } })
+      .catch(() => { if (live) { setFailed(true); setLoading(false); } });
+    return () => { live = false; };
+  }, [video.id]);
+  const description = meta?.description ?? video.description;
+  const tags = meta?.tags ?? video.tags;
+  return (
+    <div className="preview-desc">
+      <h4>Description</h4>
+      {loading ? (
+        <div aria-busy="true">
+          <div className="skeleton" style={{ height: 13, width: "92%" }} />
+          <div className="skeleton" style={{ height: 13, width: "78%", marginTop: 8 }} />
+          <div className="skeleton" style={{ height: 13, width: "55%", marginTop: 8 }} />
+        </div>
+      ) : description ? (
+        <div className="preview-desc-text"><Linkified text={description} /></div>
+      ) : (
+        <p className="muted">{failed ? "Couldn't fetch the description." : "No description on this video."}</p>
+      )}
+      {tags && tags.length > 0 && (
+        <div className="preview-tags">
+          {tags.map((t) => <span key={t} className="tag-chip">{t}</span>)}
+        </div>
+      )}
+    </div>
   );
 }
 

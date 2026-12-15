@@ -3,6 +3,38 @@ use crate::models::Draft;
 use rusqlite::params;
 use tauri::{Manager, State};
 
+/// Extract http(s) URLs from a description, in order, deduped.
+/// Trailing sentence punctuation and unmatched closing brackets are
+/// trimmed ("(see https://x.com/a)." -> "https://x.com/a").
+/// Bare domains without a scheme are intentionally not matched —
+/// too many false positives (file names, "youtu.be" in prose is fine
+/// to miss; real affiliate links carry https://).
+pub fn extract_links(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in text.split(|c: char| c.is_whitespace() || c == '<' || c == '>' || c == '"' || c == '\'') {
+        let Some(start) = token.find("http://").or_else(|| token.find("https://")) else { continue };
+        let mut url = &token[start..];
+        loop {
+            let trimmed = url.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+            let trimmed = if trimmed.ends_with(')') && !trimmed.contains('(') {
+                &trimmed[..trimmed.len() - 1]
+            } else if trimmed.ends_with(']') && !trimmed.contains('[') {
+                &trimmed[..trimmed.len() - 1]
+            } else {
+                trimmed
+            };
+            if trimmed.len() == url.len() { break; }
+            url = trimmed;
+        }
+        // Must have something after the scheme and a dot in the host.
+        let host = url.split("://").nth(1).unwrap_or("");
+        if host.len() > 3 && host.contains('.') && !out.iter().any(|u| u == url) {
+            out.push(url.to_string());
+        }
+    }
+    out
+}
+
 pub fn draft_row(conn: &rusqlite::Connection, id: i64) -> Result<Draft, String> {
     conn.query_row(
         "SELECT id, video_id, title, description, tags_json, links_json, thumb_path,
@@ -61,13 +93,30 @@ pub fn create_draft(db: State<'_, Db>, video_id: i64) -> Result<Draft, String> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(|e| e.to_string())?;
+    let description = description.unwrap_or_default();
+    // Affiliate/extra links embedded in the original description are
+    // extracted into the links field. They also stay in the description
+    // (no content loss); upload skips appending ones already present.
+    let links = extract_links(&description);
+    let links_json = serde_json::to_string(&links).unwrap_or_else(|_| "[]".into());
     conn.execute(
-        "INSERT INTO drafts(video_id, title, description, tags_json, sort_order)
-         VALUES(?1,?2,?3,?4,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM drafts))
+        "INSERT INTO drafts(video_id, title, description, tags_json, links_json, sort_order)
+         VALUES(?1,?2,?3,?4,?5,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM drafts))
          ON CONFLICT(video_id) DO NOTHING",
-        params![video_id, title, description.unwrap_or_default(), tags_json],
+        params![video_id, title, description, tags_json, links_json],
     )
     .map_err(|e| e.to_string())?;
+    // Existing draft created before extraction (or before meta was
+    // fetched): backfill links only if the field is still empty, so
+    // user edits are never overwritten.
+    if !links.is_empty() {
+        conn.execute(
+            "UPDATE drafts SET links_json=?1
+             WHERE video_id=?2 AND (links_json IS NULL OR links_json='[]' OR links_json='')",
+            params![links_json, video_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
     conn.execute("UPDATE videos SET state='drafted' WHERE id=?1", [video_id])
         .map_err(|e| e.to_string())?;
     let id: i64 = conn
@@ -168,4 +217,33 @@ pub async fn set_draft_thumbnail(
     )
     .map_err(|e| e.to_string())?;
     draft_row(&conn, draft_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_links;
+
+    #[test]
+    fn extracts_in_order_deduped() {
+        let d = "Buy here https://amzn.to/3abc and https://example.com/x?y=1\nAgain https://amzn.to/3abc";
+        assert_eq!(extract_links(d), vec!["https://amzn.to/3abc", "https://example.com/x?y=1"]);
+    }
+
+    #[test]
+    fn trims_punctuation_and_brackets() {
+        let d = "(see https://shop.example.com/item). Also https://a.co/b, ok?";
+        assert_eq!(extract_links(d), vec!["https://shop.example.com/item", "https://a.co/b"]);
+    }
+
+    #[test]
+    fn ignores_hashtags_timestamps_bare_domains() {
+        let d = "#shorts 0:42 intro example.com/nope www.foo.com";
+        assert!(extract_links(d).is_empty());
+    }
+
+    #[test]
+    fn keeps_balanced_parens_in_url() {
+        let d = "wiki https://en.wikipedia.org/wiki/X_(disambiguation) end";
+        assert_eq!(extract_links(d), vec!["https://en.wikipedia.org/wiki/X_(disambiguation)"]);
+    }
 }
