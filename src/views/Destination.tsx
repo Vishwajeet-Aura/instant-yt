@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { Destination, QueueItem } from "../types";
+import {
+  IconAlert, IconExternal, IconRefresh, IconTrash, IconUpload,
+} from "../icons";
 
 export default function DestinationView() {
   const [dest, setDest] = useState<Destination | null>(null);
   const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -12,7 +16,9 @@ export default function DestinationView() {
     try {
       setDest(await api.getDestination());
       setQueue(await api.listQueue());
+      setError(null);
     } catch (e) { setError(String(e)); }
+    finally { setLoading(false); }
   }
   useEffect(() => { void reload(); }, []);
 
@@ -23,44 +29,103 @@ export default function DestinationView() {
     finally { setBusy(false); }
   }
 
+  const pillClass = (s: QueueItem["status"]) =>
+    s === "done" ? "state-pill uploaded"
+    : s === "failed" ? "state-pill failed"
+    : "state-pill queued";
+
   return (
-    <section className="pad">
-      <h2>Destination channel</h2>
-      {error && <div className="banner error">{error}</div>}
-      {dest ? (
-        <div className="row">
-          {dest.avatarUrl && <img className="avatar" src={dest.avatarUrl} alt="" />}
-          <strong>{dest.title}</strong>
-          <button onClick={() => void api.disconnectDestination().then(reload)}>Disconnect</button>
+    <section className="page">
+      <div className="page-head">
+        <h2>Destination channel</h2>
+        <p>Everything you post lands here. Uploads go through the YouTube Data API — 100 uploads per day per Google Cloud project.</p>
+      </div>
+
+      {error && <div className="banner error inline" role="alert"><IconAlert size={16} /><span>{error}</span></div>}
+
+      {loading ? (
+        <div className="skeleton" style={{ height: 94, marginBottom: 26 }} aria-busy="true" />
+      ) : dest ? (
+        <div className="dest-card">
+          {dest.avatarUrl
+            ? <img className="avatar" src={dest.avatarUrl} alt="" decoding="async" />
+            : <span className="avatar avatar-fallback">{dest.title.charAt(0).toUpperCase()}</span>}
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="dest-name">{dest.title}</div>
+            <div className="dest-sub"><span className="live-dot" /> Connected — ready to receive uploads</div>
+          </div>
+          <button className="danger" onClick={() => void api.disconnectDestination().then(reload)}>
+            Disconnect
+          </button>
         </div>
       ) : (
-        <div>
-          <p className="muted">
-            Connect the Google account that owns your new channel. Uploads use the
-            YouTube Data API (100 uploads/day per Google Cloud project).
-          </p>
+        <div className="dest-card">
+          <span className="avatar avatar-fallback"><IconUpload size={22} /></span>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="dest-name">No channel connected</div>
+            <div className="dest-sub">Connect the Google account that owns your new channel.</div>
+          </div>
           <button className="primary" disabled={busy} onClick={() => void connect()}>
+            {busy ? <span className="spinner" /> : null}
             {busy ? "Waiting for Google sign-in…" : "Connect with Google"}
           </button>
         </div>
       )}
-      <h3>Upload queue</h3>
-      {queue.length === 0 && <p className="muted">Queue is empty. Post or schedule drafts from the Editor.</p>}
-      <table className="queue">
-        <thead><tr><th>Video</th><th>Status</th><th>Scheduled</th><th>Attempts</th><th /></tr></thead>
-        <tbody>
-          {queue.map((q) => (
-            <tr key={q.id}>
-              <td>{q.videoTitle}{q.error && <div className="muted">{q.error}</div>}</td>
-              <td>{q.status}{q.ytVideoId && <> · <a href={`https://youtu.be/${q.ytVideoId}`} target="_blank" rel="noreferrer">watch</a></>}</td>
-              <td>{q.scheduledAt ? new Date(q.scheduledAt).toLocaleString() : "now"}</td>
-              <td>{q.attempts}</td>
-              <td><button onClick={() => void api.removeQueueItem(q.id).then(reload)}>Remove</button></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <button onClick={() => void reload()}>Refresh</button>
+
+      <div className="section-head">
+        <h3>Upload queue{queue.length > 0 && <span className="muted num"> · {queue.length}</span>}</h3>
+        <button className="ghost" onClick={() => void reload()}>
+          <IconRefresh size={15} /> Refresh
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="skeleton" style={{ height: 160 }} aria-busy="true" />
+      ) : queue.length === 0 ? (
+        <div className="empty" style={{ padding: "48px 32px" }}>
+          <span className="empty-icon"><IconUpload size={28} /></span>
+          <h3>Queue is empty</h3>
+          <p>Post or schedule a draft from the Editor and it will show up here with its upload status.</p>
+        </div>
+      ) : (
+        <div className="queue-wrap">
+          <table className="queue">
+            <thead>
+              <tr><th>Video</th><th>Status</th><th>Scheduled</th><th>Attempts</th><th /></tr>
+            </thead>
+            <tbody>
+              {queue.map((q) => (
+                <tr key={q.id}>
+                  <td>
+                    <span className="q-title">{q.videoTitle}</span>
+                    {q.error && <div className="q-error">{q.error}</div>}
+                  </td>
+                  <td>
+                    <span className={pillClass(q.status)} style={{ marginLeft: 0 }}>{q.status}</span>
+                    {q.ytVideoId && (
+                      <>{" "}
+                        <a href={`https://youtu.be/${q.ytVideoId}`} target="_blank" rel="noreferrer">
+                          Watch <IconExternal size={12} />
+                        </a>
+                      </>
+                    )}
+                  </td>
+                  <td className="q-when">
+                    {q.scheduledAt ? new Date(q.scheduledAt).toLocaleString() : "Immediately"}
+                  </td>
+                  <td className="q-attempts">{q.attempts}</td>
+                  <td style={{ textAlign: "right" }}>
+                    <button className="ghost danger" onClick={() => void api.removeQueueItem(q.id).then(reload)}
+                      aria-label={`Remove ${q.videoTitle} from queue`}>
+                      <IconTrash size={15} /> Remove
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }

@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "fetch-sidecars": "node scripts/fetch-sidecars.mjs",
-    "ensure-icons": "node scripts/ensure-icons.mjs"
+    "ensure-icons": "node scripts/ensure-icons.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "setup": "node scripts/setup.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

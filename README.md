@@ -58,19 +58,45 @@ Prerequisites:
   (see the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/))
 
 ```bash
-npm install
-npm run fetch-sidecars   # downloads yt-dlp, ffmpeg, ffprobe, deno
-npm run ensure-icons     # regenerates the icon set if it is missing
+npm run setup            # incremental: deps, sidecars, icons — only what's missing/broken
 npm run tauri dev
 ```
 
-Order matters: `fetch-sidecars` must run **before** the first
+`npm run setup` is the one command for first install, updates, and
+repair. It pulls from git (clean tree only, never forced), runs
+`npm install` only when `package.json`/`package-lock.json` changed
+since the last setup, downloads only sidecars that are missing or
+fail their `--version` smoke test (a broken/interrupted install is
+reinstalled individually — working binaries are never re-downloaded),
+and regenerates icons only if missing. Rust is checked but never
+auto-installed; setup prints the exact instruction instead.
+`npm run doctor` is the read-only version: a ✓/✗ report of Node,
+Rust, every sidecar, icons, dependency sync, and `Cargo.lock`, with
+the fix for each problem. The individual steps (`npm install`,
+`npm run fetch-sidecars`, `npm run ensure-icons`) still work on
+their own.
+
+Order matters: sidecars must exist **before** the first
 `tauri dev`/`tauri build` — Tauri fails the build if a declared sidecar
-binary is missing. Sidecars land in `src-tauri/binaries/` (with the
-target-triple suffix Tauri expects, e.g.
-`yt-dlp-x86_64-pc-windows-msvc.exe`) and are never committed. The
-ffmpeg archive is ~100 MB, so the first fetch takes a while; re-running
-skips binaries already present (delete one to force a re-download).
+binary is missing (`npm run setup` handles this). Sidecars land in
+`src-tauri/binaries/` (with the target-triple suffix Tauri expects,
+e.g. `yt-dlp-x86_64-pc-windows-msvc.exe`) and are never committed. The
+ffmpeg archive is ~200 MB, so the first fetch takes a while; after
+that, updates never re-download a binary that still runs.
+
+## Updating
+
+```bash
+npm run setup   # git pull + only-what-changed deps/sidecars/icons
+```
+
+That is the whole update path for a local checkout: pull the new
+code, install only what the update actually changed, repair anything
+broken, leave everything working untouched. Something looks off?
+`npm run doctor` first — it names the broken piece and its fix
+without changing anything. (A built-in auto-updater via the Tauri
+updater plugin is on the roadmap for installed copies; the setup
+script covers source checkouts.)
 
 App icons live under `src-tauri/icons/`. If a clone is missing them,
 `npm run ensure-icons` regenerates the full set from the source icon
