@@ -172,6 +172,9 @@ export default function Editor() {
   }
 
   const [scheduleAt, setScheduleAt] = useState("");
+  // Raw tags text so commas can be typed (parsed value would eat them).
+  const [tagsText, setTagsText] = useState("");
+  const tagsDraftRef = useRef<number | null>(null);
   const [queueing, setQueueing] = useState(false);
 
   function presetTime(kind: string): string {
@@ -350,6 +353,10 @@ export default function Editor() {
     );
   }
 
+  if (active && tagsDraftRef.current !== active.id) {
+    tagsDraftRef.current = active.id;
+    setTagsText(active.tags.join(", "));
+  }
   const tagsLen = active ? active.tags.join(",").length : 0;
 
   return (
@@ -516,8 +523,9 @@ export default function Editor() {
                     <span className="field-head">Tags
                       <span className={tagsLen > 500 ? "count over" : "count"}>{tagsLen} / 500</span>
                     </span>
-                    <input value={active.tags.join(", ")} placeholder="gaming, montage, highlights"
-                      onChange={(e) => patch({ tags: e.target.value.split(",").map((t) => t.trim()).filter(Boolean) })} />
+                    <input value={tagsText} placeholder="gaming, montage, highlights"
+                      onChange={(e) => { setTagsText(e.target.value); patch({ tags: e.target.value.split(",").map((t) => t.trim()).filter(Boolean) }); }}
+                      onBlur={() => setTagsText(active.tags.join(", "))} />
                     <span className="field-hint">Comma separated.</span>
                   </label>
                 </Panel>
