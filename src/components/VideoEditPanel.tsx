@@ -76,8 +76,9 @@ function Slider({ label, value, min, max, step, display, onChange }: {
   );
 }
 
-export default function VideoEditPanel({ draft, onDraftChange, onNotice, onError }: {
+export default function VideoEditPanel({ draft, visible = true, onDraftChange, onNotice, onError }: {
   draft: Draft;
+  visible?: boolean;
   onDraftChange: (d: Draft) => void;
   onNotice: (msg: string) => void;
   onError: (msg: string) => void;
@@ -121,6 +122,11 @@ export default function VideoEditPanel({ draft, onDraftChange, onNotice, onError
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft.id]);
+
+  // Pause preview when its tab is hidden (component stays mounted).
+  useEffect(() => {
+    if (!visible) videoRef.current?.pause();
+  }, [visible]);
 
   // Render progress events.
   useEffect(() => {

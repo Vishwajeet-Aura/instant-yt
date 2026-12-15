@@ -3,10 +3,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
 import type { Draft } from "../types";
 import {
-  IconAlert, IconCheck, IconClock, IconEditor, IconFilm, IconImage,
+  IconAlert, IconCheck, IconClock, IconEditor, IconFilm, IconGrip, IconImage,
   IconSave, IconTrash, IconUpload,
 } from "../icons";
 import { useJob } from "../state/job";
+import { useReorder } from "../state/useReorder";
 import Panel from "../components/Panel";
 import VideoEditPanel from "../components/VideoEditPanel";
 
@@ -49,10 +50,24 @@ export default function Editor() {
     return Number.isFinite(v) && v > 0 ? v : null;
   });
   const [wide, setWide] = useState(() => window.innerWidth > 1080);
+  const [tab, setTab] = useState<"video" | "details">(() =>
+    localStorage.getItem("instant-yt-editor-tab") === "details" ? "details" : "video");
+  function switchTab(t: "video" | "details") {
+    setTab(t);
+    localStorage.setItem("instant-yt-editor-tab", t);
+  }
   const railWRef = useRef(railW);
   const rightWRef = useRef(rightW);
   const activeIdRef = useRef<number | null>(null);
   activeIdRef.current = activeId;
+
+  const draftReorder = useReorder(drafts, (next) => {
+    setDrafts(next);
+    api.reorderDrafts(next.map((d) => d.id)).catch((e) => {
+      setError(String(e));
+      void reload();
+    });
+  });
 
   const active = drafts.find((d) => d.id === activeId) ?? null;
 
@@ -97,6 +112,25 @@ export default function Editor() {
       const saved = await api.saveDraft(active);
       setDrafts((ds) => ds.map((d) => (d.id === saved.id ? saved : d)));
       setNotice("Draft saved.");
+    } catch (e) { setError(String(e)); }
+  }
+
+  async function removeDraft(d: Draft) {
+    if (!window.confirm(`Remove "${d.title || "(untitled)"}" from the editor? The downloaded file stays on disk; only this draft is deleted.`)) return;
+    try {
+      await api.deleteDraft(d.id);
+      setDrafts((ds) => {
+        const idx = ds.findIndex((x) => x.id === d.id);
+        const next = ds.filter((x) => x.id !== d.id);
+        if (activeIdRef.current === d.id) {
+          const replacement = next[Math.min(idx, next.length - 1)] ?? null;
+          setActiveId(replacement ? replacement.id : null);
+          setFrames([]);
+        }
+        return next;
+      });
+      setNotice("Draft removed.");
+      setError(null);
     } catch (e) { setError(String(e)); }
   }
 
@@ -237,16 +271,30 @@ export default function Editor() {
         />
         <div className="side-label">Drafts<span className="num">{drafts.length}</span></div>
         {drafts.map((d) => (
-          <button key={d.id} className={d.id === activeId ? "draft active" : "draft"}
-            onClick={() => { setActiveId(d.id); setFrames([]); setNotice(null); }}>
-            <span className="draft-title">{d.title || "(untitled)"}</span>
-            <span className="draft-sub">
-              <span style={{ textTransform: "capitalize" }}>{d.privacy}</span>
-              <span className="dot" />
-              <span>{d.thumbPath ? "Thumbnail set" : "No thumbnail"}</span>
-              {d.editedPath && <><span className="dot" /><span className="draft-edited">Edited</span></>}
-            </span>
-          </button>
+          <div key={d.id}
+            className={(d.id === activeId ? "draft-wrap active" : "draft-wrap") + draftReorder.rowClass(d)}
+            {...draftReorder.rowProps(d)}>
+            <span className="drag-grip" aria-hidden="true"><IconGrip size={14} /></span>
+            <button className={d.id === activeId ? "draft active" : "draft"}
+              title="Drag to reorder · Alt+↑/↓ moves"
+              onClick={() => { setActiveId(d.id); setFrames([]); setNotice(null); }}>
+              <span className="draft-title">{d.title || "(untitled)"}</span>
+              <span className="draft-sub">
+                <span style={{ textTransform: "capitalize" }}>{d.privacy}</span>
+                <span className="dot" />
+                <span>{d.thumbPath ? "Thumbnail set" : "No thumbnail"}</span>
+                {d.editedPath && <><span className="dot" /><span className="draft-edited">Edited</span></>}
+              </span>
+            </button>
+            <button
+              className="draft-remove"
+              aria-label={`Remove draft ${d.title || "(untitled)"}`}
+              title="Remove draft"
+              onClick={() => void removeDraft(d)}
+            >
+              <IconTrash size={14} />
+            </button>
+          </div>
         ))}
       </div>
 
@@ -257,7 +305,7 @@ export default function Editor() {
             <div className="draft-head">
               <h2>Edit draft</h2>
               <button onClick={() => void save()}><IconSave size={15} /> Save draft</button>
-              <button className="danger" onClick={() => void api.deleteDraft(active.id).then(reload)}>
+              <button className="danger" onClick={() => void removeDraft(active)}>
                 <IconTrash size={15} /> Delete
               </button>
             </div>
@@ -265,13 +313,37 @@ export default function Editor() {
             {error && <div className="banner error inline" role="alert"><IconAlert size={16} /><span>{error}</span></div>}
             {notice && <div className="banner ok inline"><IconCheck size={16} /><span>{notice}</span></div>}
 
-            <VideoEditPanel
-              draft={active}
-              onDraftChange={(d) => setDrafts((ds) => ds.map((x) => (x.id === d.id ? d : x)))}
-              onNotice={(msg) => { setNotice(msg); setError(null); }}
-              onError={(msg) => setError(msg)}
-            />
+            <div className="segmented editor-tabs" role="tablist" aria-label="Editor pages"
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                e.preventDefault();
+                const next = tab === "video" ? "details" : "video";
+                switchTab(next);
+                document.getElementById(`editor-tab-${next}`)?.focus();
+              }}>
+              <button id="editor-tab-video" role="tab" aria-selected={tab === "video"}
+                tabIndex={tab === "video" ? 0 : -1}
+                className={tab === "video" ? "active" : ""} onClick={() => switchTab("video")}>
+                Video edit
+              </button>
+              <button id="editor-tab-details" role="tab" aria-selected={tab === "details"}
+                tabIndex={tab === "details" ? 0 : -1}
+                className={tab === "details" ? "active" : ""} onClick={() => switchTab("details")}>
+                Details
+              </button>
+            </div>
 
+            <div role="tabpanel" aria-labelledby="editor-tab-video" hidden={tab !== "video"}>
+              <VideoEditPanel
+                draft={active}
+                visible={tab === "video"}
+                onDraftChange={(d) => setDrafts((ds) => ds.map((x) => (x.id === d.id ? d : x)))}
+                onNotice={(msg) => { setNotice(msg); setError(null); }}
+                onError={(msg) => setError(msg)}
+              />
+            </div>
+
+            <div role="tabpanel" aria-labelledby="editor-tab-details" hidden={tab !== "details"}>
             <div className="draft-cols"
               style={wide ? { gridTemplateColumns: `minmax(0, 1fr) 12px ${rightW}px` } : undefined}>
               <div>
@@ -418,6 +490,7 @@ export default function Editor() {
                   </p>
                 </Panel>
               </div>
+            </div>
             </div>
           </div>
         </div>

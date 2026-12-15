@@ -258,7 +258,8 @@ async fn ingest(app: &tauri::AppHandle, db: &Db, url: &str) -> Result<Channel, S
 
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
     conn.execute(
-        "INSERT INTO channels(yt_channel_id, handle, title, avatar_url) VALUES(?1,?2,?3,?4)
+        "INSERT INTO channels(yt_channel_id, handle, title, avatar_url, sort_order)
+         VALUES(?1,?2,?3,?4,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM channels))
          ON CONFLICT(yt_channel_id) DO UPDATE SET title=excluded.title, avatar_url=excluded.avatar_url",
         params![yt_channel_id, handle, title, avatar],
     )
@@ -311,7 +312,7 @@ pub async fn refresh_channel(
 pub fn list_channels(db: State<'_, Db>) -> Result<Vec<Channel>, String> {
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
     let mut stmt = conn
-        .prepare("SELECT id FROM channels ORDER BY added_at")
+        .prepare("SELECT id FROM channels ORDER BY sort_order, id")
         .map_err(|e| e.to_string())?;
     let ids: Vec<i64> = stmt
         .query_map([], |r| r.get(0))
@@ -319,6 +320,12 @@ pub fn list_channels(db: State<'_, Db>) -> Result<Vec<Channel>, String> {
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
     ids.iter().map(|id| channel_row(&conn, *id)).collect()
+}
+
+#[tauri::command]
+pub fn reorder_channels(db: State<'_, Db>, ids: Vec<i64>) -> Result<(), String> {
+    let mut conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    crate::db::set_order(&mut conn, "channels", &ids)
 }
 
 #[tauri::command]

@@ -156,3 +156,10 @@ export const IconWand = ({ size = 16, className }: P) => (
     <path d="M19.5 11l.4 1.2 1.2.4-1.2.4-.4 1.2-.4-1.2-1.2-.4 1.2-.4.4-1.2Z" />
   </svg>
 );
+export const IconGrip = ({ size = 15, className }: P) => (
+  <svg {...base(size, className)} fill="currentColor" stroke="none">
+    <circle cx="9" cy="6" r="1.7" /><circle cx="15" cy="6" r="1.7" />
+    <circle cx="9" cy="12" r="1.7" /><circle cx="15" cy="12" r="1.7" />
+    <circle cx="9" cy="18" r="1.7" /><circle cx="15" cy="18" r="1.7" />
+  </svg>
+);

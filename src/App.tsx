@@ -6,10 +6,11 @@ import Editor from "./views/Editor";
 import DestinationView from "./views/Destination";
 import SettingsView from "./views/Settings";
 import {
-  IconAlert, IconCheck, IconChevron, IconEditor, IconLibrary, IconLink,
+  IconAlert, IconCheck, IconChevron, IconEditor, IconGrip, IconLibrary, IconLink,
   IconPlay, IconPlus, IconSettings, IconTrash, IconUpload, IconX,
 } from "./icons";
 import { jobClear, useJob } from "./state/job";
+import { useReorder } from "./state/useReorder";
 
 type View = "library" | "editor" | "destination" | "settings";
 
@@ -68,6 +69,14 @@ export default function App() {
     }
   }
 
+  const channelReorder = useReorder(channels, (next) => {
+    setChannels(next);
+    api.reorderChannels(next.map((c) => c.id)).catch((e) => {
+      setError(String(e));
+      void reloadChannels();
+    });
+  });
+
   const active = channels.find((c) => c.id === activeChannel) ?? null;
 
   return (
@@ -112,11 +121,14 @@ export default function App() {
           {channels.map((c) => (
             <button
               key={c.id}
-              className={activeChannel === c.id && view === "library" ? "channel active" : "channel"}
+              className={(activeChannel === c.id && view === "library" ? "channel active" : "channel") + channelReorder.rowClass(c)}
               onClick={() => { setActiveChannel(c.id); setView("library"); }}
+              title="Drag to reorder · Alt+↑/↓ moves"
+              {...channelReorder.rowProps(c)}
             >
+              <span className="drag-grip" aria-hidden="true"><IconGrip size={14} /></span>
               {c.avatarUrl
-                ? <img className="avatar" src={c.avatarUrl} alt="" loading="lazy" decoding="async" />
+                ? <img className="avatar" src={c.avatarUrl} alt="" loading="lazy" decoding="async" draggable={false} />
                 : <span className="avatar avatar-fallback">{c.title.charAt(0).toUpperCase()}</span>}
               <span className="channel-meta">
                 <span className="channel-title">{c.title}</span>

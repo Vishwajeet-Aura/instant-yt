@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { Destination, QueueItem } from "../types";
+import { useReorder } from "../state/useReorder";
 import {
-  IconAlert, IconExternal, IconRefresh, IconTrash, IconUpload,
+  IconAlert, IconExternal, IconGrip, IconRefresh, IconTrash, IconUpload,
 } from "../icons";
 
 export default function DestinationView() {
@@ -32,6 +33,19 @@ export default function DestinationView() {
     catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   }
+
+  // Only not-yet-started items can move; uploading/done/failed keep slots.
+  const queueReorder = useReorder(
+    queue,
+    (next) => {
+      setQueue(next);
+      api.reorderQueue(next.map((q) => q.id)).catch((e) => {
+        setError(String(e));
+        void reload();
+      });
+    },
+    (q) => q.status === "queued",
+  );
 
   const pillClass = (s: QueueItem["status"]) =>
     s === "done" ? "state-pill uploaded"
@@ -95,11 +109,19 @@ export default function DestinationView() {
         <div className="queue-wrap">
           <table className="queue">
             <thead>
-              <tr><th>Video</th><th>Status</th><th>Scheduled</th><th>Attempts</th><th /></tr>
+              <tr><th aria-label="Reorder" /><th>Video</th><th>Status</th><th>Scheduled</th><th>Attempts</th><th /></tr>
             </thead>
             <tbody>
               {queue.map((q) => (
-                <tr key={q.id}>
+                <tr key={q.id} className={queueReorder.rowClass(q).trim() || undefined}
+                  tabIndex={q.status === "queued" ? 0 : undefined}
+                  title={q.status === "queued" ? "Drag to reorder · Alt+↑/↓ moves" : undefined}
+                  {...queueReorder.rowProps(q)}>
+                  <td className="q-grip">
+                    {q.status === "queued" && (
+                      <span className="drag-grip" aria-hidden="true"><IconGrip size={14} /></span>
+                    )}
+                  </td>
                   <td>
                     <span className="q-title">{q.videoTitle}</span>
                     {q.error && <div className="q-error">{q.error}</div>}

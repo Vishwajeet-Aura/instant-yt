@@ -39,7 +39,7 @@ pub fn draft_row(conn: &rusqlite::Connection, id: i64) -> Result<Draft, String> 
 pub fn list_drafts(db: State<'_, Db>) -> Result<Vec<Draft>, String> {
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
     let mut stmt = conn
-        .prepare("SELECT id FROM drafts ORDER BY updated_at DESC")
+        .prepare("SELECT id FROM drafts ORDER BY sort_order, id")
         .map_err(|e| e.to_string())?;
     let ids: Vec<i64> = stmt
         .query_map([], |r| r.get(0))
@@ -62,7 +62,8 @@ pub fn create_draft(db: State<'_, Db>, video_id: i64) -> Result<Draft, String> {
         )
         .map_err(|e| e.to_string())?;
     conn.execute(
-        "INSERT INTO drafts(video_id, title, description, tags_json) VALUES(?1,?2,?3,?4)
+        "INSERT INTO drafts(video_id, title, description, tags_json, sort_order)
+         VALUES(?1,?2,?3,?4,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM drafts))
          ON CONFLICT(video_id) DO NOTHING",
         params![video_id, title, description.unwrap_or_default(), tags_json],
     )
@@ -73,6 +74,12 @@ pub fn create_draft(db: State<'_, Db>, video_id: i64) -> Result<Draft, String> {
         .query_row("SELECT id FROM drafts WHERE video_id=?1", [video_id], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     draft_row(&conn, id)
+}
+
+#[tauri::command]
+pub fn reorder_drafts(db: State<'_, Db>, ids: Vec<i64>) -> Result<(), String> {
+    let mut conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    crate::db::set_order(&mut conn, "drafts", &ids)
 }
 
 #[tauri::command]

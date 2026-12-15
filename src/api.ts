@@ -21,6 +21,7 @@ export const api = {
   addChannel: (url: string) => call<Channel>("add_channel", { url }),
   refreshChannel: (channelId: number) => call<Channel>("refresh_channel", { channelId }),
   removeChannel: (channelId: number) => call<void>("remove_channel", { channelId }),
+  reorderChannels: (ids: number[]) => call<void>("reorder_channels", { ids }),
   listVideos: (channelId: number, kind: "all" | "video" | "short") =>
     call<Video[]>("list_videos", { channelId, kind }),
   fetchVideoMeta: (videoId: number) => call<Video>("fetch_video_meta", { videoId }),
@@ -36,6 +37,7 @@ export const api = {
   createDraft: (videoId: number) => call<Draft>("create_draft", { videoId }),
   saveDraft: (draft: Draft) => call<Draft>("save_draft", { draft }),
   deleteDraft: (draftId: number) => call<void>("delete_draft", { draftId }),
+  reorderDrafts: (ids: number[]) => call<void>("reorder_drafts", { ids }),
   setDraftThumbnail: (draftId: number, sourcePath: string) =>
     call<Draft>("set_draft_thumbnail", { draftId, sourcePath }),
 
@@ -56,6 +58,7 @@ export const api = {
   postNow: (draftId: number) => call<QueueItem>("post_now", { draftId }),
   removeQueueItem: (queueId: number) => call<void>("remove_queue_item", { queueId }),
   retryQueueItem: (queueId: number) => call<QueueItem>("retry_queue_item", { queueId }),
+  reorderQueue: (ids: number[]) => call<void>("reorder_queue", { ids }),
 
   // Settings / maintenance
   getSettings: () => call<Settings>("get_settings"),

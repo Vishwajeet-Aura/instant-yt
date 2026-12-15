@@ -30,7 +30,10 @@ fn queue_row(conn: &rusqlite::Connection, id: i64) -> Result<QueueItem, String> 
 pub fn list_queue(db: State<'_, Db>) -> Result<Vec<QueueItem>, String> {
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
     let mut stmt = conn
-        .prepare("SELECT id FROM upload_queue ORDER BY datetime(COALESCE(scheduled_at, created_at))")
+        .prepare(
+            "SELECT id FROM upload_queue
+             ORDER BY datetime(COALESCE(scheduled_at, '1970-01-01 00:00:00')), sort_order, id",
+        )
         .map_err(|e| e.to_string())?;
     let ids: Vec<i64> = stmt
         .query_map([], |r| r.get(0))
@@ -43,11 +46,12 @@ pub fn list_queue(db: State<'_, Db>) -> Result<Vec<QueueItem>, String> {
 fn enqueue(db: &Db, draft_id: i64, scheduled_at: Option<String>) -> Result<QueueItem, String> {
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
     // A draft must have a downloaded file before it can upload.
-    let local: Option<String> = conn
+    let (local, draft_order): (Option<String>, i64) = conn
         .query_row(
-            "SELECT COALESCE(d.edited_path, v.local_path) FROM drafts d JOIN videos v ON v.id=d.video_id WHERE d.id=?1",
+            "SELECT COALESCE(d.edited_path, v.local_path), d.sort_order
+             FROM drafts d JOIN videos v ON v.id=d.video_id WHERE d.id=?1",
             [draft_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|e| e.to_string())?;
     if local.is_none() {
@@ -67,8 +71,8 @@ fn enqueue(db: &Db, draft_id: i64, scheduled_at: Option<String>) -> Result<Queue
         return Err("this draft is already in the upload queue".into());
     }
     conn.execute(
-        "INSERT INTO upload_queue(draft_id, scheduled_at) VALUES(?1,?2)",
-        params![draft_id, scheduled_at],
+        "INSERT INTO upload_queue(draft_id, scheduled_at, sort_order) VALUES(?1,?2,?3)",
+        params![draft_id, scheduled_at, draft_order],
     )
     .map_err(|e| e.to_string())?;
     let id = conn.last_insert_rowid();
@@ -93,6 +97,12 @@ pub fn enqueue_draft(
 #[tauri::command]
 pub fn post_now(db: State<'_, Db>, draft_id: i64) -> Result<QueueItem, String> {
     enqueue(&db, draft_id, None)
+}
+
+#[tauri::command]
+pub fn reorder_queue(db: State<'_, Db>, ids: Vec<i64>) -> Result<(), String> {
+    let mut conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    crate::db::set_order(&mut conn, "upload_queue", &ids)
 }
 
 #[tauri::command]
@@ -174,7 +184,8 @@ async fn run_due(db: &Db) -> Result<(), String> {
                 "SELECT id FROM upload_queue
                  WHERE status='queued'
                    AND (scheduled_at IS NULL OR datetime(scheduled_at) <= datetime('now'))
-                 ORDER BY datetime(COALESCE(scheduled_at, created_at)) LIMIT 1",
+                 ORDER BY datetime(COALESCE(scheduled_at, '1970-01-01 00:00:00')),
+                          sort_order, id LIMIT 1",
                 [],
                 |r| r.get(0),
             )

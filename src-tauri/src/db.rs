@@ -31,24 +31,82 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// Additive migrations for databases created before a column existed.
-/// Each is guarded by a table_info check so re-running is a no-op.
-fn migrate(conn: &Connection) -> Result<(), String> {
+fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, String> {
+    // Table names here are fixed literals from migrate(), never user input.
     let mut stmt = conn
-        .prepare("PRAGMA table_info(drafts)")
+        .prepare(&format!("PRAGMA table_info({table})"))
         .map_err(|e| e.to_string())?;
     let cols: Vec<String> = stmt
         .query_map([], |r| r.get::<_, String>(1))
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
+    Ok(cols)
+}
+
+/// Additive migrations for databases created before a column existed.
+/// Each is guarded by a table_info check so re-running is a no-op.
+fn migrate(conn: &Connection) -> Result<(), String> {
+    let draft_cols = table_columns(conn, "drafts")?;
     for (name, ddl) in [
         ("edit_json", "ALTER TABLE drafts ADD COLUMN edit_json TEXT"),
         ("edited_path", "ALTER TABLE drafts ADD COLUMN edited_path TEXT"),
     ] {
-        if !cols.iter().any(|c| c == name) {
+        if !draft_cols.iter().any(|c| c == name) {
             conn.execute_batch(ddl).map_err(|e| e.to_string())?;
         }
     }
+    // Manual drag-and-drop order. Backfill preserves the order each list
+    // showed before the column existed; new rows append at the end.
+    for (table, backfill) in [
+        (
+            "channels",
+            "UPDATE channels SET sort_order = (
+               SELECT rn - 1 FROM (
+                 SELECT id, ROW_NUMBER() OVER (ORDER BY added_at, id) AS rn FROM channels
+               ) WHERE id = channels.id)",
+        ),
+        (
+            "drafts",
+            "UPDATE drafts SET sort_order = (
+               SELECT rn - 1 FROM (
+                 SELECT id, ROW_NUMBER() OVER (ORDER BY updated_at DESC, id DESC) AS rn FROM drafts
+               ) WHERE id = drafts.id)",
+        ),
+        (
+            "upload_queue",
+            "UPDATE upload_queue SET sort_order = (
+               SELECT rn - 1 FROM (
+                 SELECT id, ROW_NUMBER() OVER (
+                   ORDER BY datetime(COALESCE(scheduled_at, created_at)), id
+                 ) AS rn FROM upload_queue
+               ) WHERE id = upload_queue.id)",
+        ),
+    ] {
+        if !table_columns(conn, table)?.iter().any(|c| c == "sort_order") {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"
+            ))
+            .map_err(|e| e.to_string())?;
+            conn.execute_batch(backfill).map_err(|e| e.to_string())?;
+        }
+    }
     Ok(())
+}
+
+/// Persist a manual row order: sort_order = position in `ids`.
+/// Table is matched against a fixed whitelist; ids are bound parameters.
+pub fn set_order(conn: &mut Connection, table: &str, ids: &[i64]) -> Result<(), String> {
+    let sql = match table {
+        "channels" => "UPDATE channels SET sort_order=?1 WHERE id=?2",
+        "drafts" => "UPDATE drafts SET sort_order=?1 WHERE id=?2",
+        "upload_queue" => "UPDATE upload_queue SET sort_order=?1 WHERE id=?2",
+        _ => return Err(format!("cannot reorder {table}")),
+    };
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for (pos, id) in ids.iter().enumerate() {
+        tx.execute(sql, rusqlite::params![pos as i64, id])
+            .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
 }

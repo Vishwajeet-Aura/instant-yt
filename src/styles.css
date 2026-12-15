@@ -433,7 +433,7 @@ label.field > .field-head {
 .draft-rail .side-label { padding: 0 10px; }
 .draft {
   display: flex; flex-direction: column; gap: 3px; align-items: stretch; text-align: left;
-  width: 100%; padding: 11px 12px; background: transparent; border: 1px solid transparent; border-radius: 11px;
+  width: 100%; padding: 11px 38px 11px 12px; background: transparent; border: 1px solid transparent; border-radius: 11px;
 }
 .draft:hover:not(:disabled) { background: rgba(255, 255, 255, 0.045); border-color: transparent; }
 .draft.active { background: var(--panel-2); border-color: var(--line-strong); box-shadow: var(--shadow-card); }
@@ -657,3 +657,34 @@ body.dragging-x { cursor: col-resize; user-select: none; }
 .ve-seek input[type="range"]::-moz-range-thumb, .ve-slider input[type="range"]::-moz-range-thumb {
   width: 13px; height: 13px; border-radius: 50%; background: var(--text); border: 2px solid var(--bg);
 }
+
+.draft-wrap { position: relative; }
+.draft-remove {
+  position: absolute; top: 8px; right: 8px;
+  display: grid; place-items: center; width: 26px; height: 26px;
+  border-radius: 7px; border: 0; background: transparent;
+  color: var(--faint); opacity: 0;
+  transition: opacity 0.15s var(--ease), color 0.15s var(--ease), background 0.15s var(--ease);
+}
+.draft-wrap:hover .draft-remove, .draft-wrap:focus-within .draft-remove,
+.draft-wrap.active .draft-remove { opacity: 1; }
+.draft-remove:hover:not(:disabled) { color: #ff6b6b; background: rgba(255, 107, 107, 0.12); border-color: transparent; }
+.editor-tabs { margin-bottom: 20px; }
+
+/* ---------- drag-to-reorder ---------- */
+.reorder-dragging { opacity: 0.45; }
+.reorder-drop-before { box-shadow: inset 0 2px 0 0 var(--accent); }
+.reorder-drop-after { box-shadow: inset 0 -2px 0 0 var(--accent); }
+tr.reorder-drop-before td { box-shadow: inset 0 2px 0 0 var(--accent); }
+tr.reorder-drop-after td { box-shadow: inset 0 -2px 0 0 var(--accent); }
+.drag-grip {
+  display: grid; place-items: center; flex: none; width: 18px; height: 26px;
+  color: var(--faint); cursor: grab; opacity: 0; transition: opacity 0.15s var(--ease), color 0.15s var(--ease);
+}
+.channel:hover .drag-grip, .draft-wrap:hover .drag-grip,
+.queue tbody tr:hover .drag-grip, .drag-grip:focus-visible { opacity: 1; }
+.drag-grip:active { cursor: grabbing; color: var(--accent); }
+.draft-wrap .drag-grip { position: absolute; left: 2px; top: 50%; transform: translateY(-50%); z-index: 1; }
+.draft { padding-left: 24px; }
+.channel { padding-left: 4px; }
+.queue .q-grip { width: 30px; padding-right: 0; }
