@@ -35,6 +35,7 @@ pub fn run() {
             commands::drafts::set_draft_thumbnail,
             commands::auth::connect_destination,
             commands::auth::get_destination,
+            commands::auth::refresh_destination,
             commands::auth::disconnect_destination,
             commands::queue::list_queue,
             commands::queue::enqueue_draft,

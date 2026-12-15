@@ -41,6 +41,7 @@ export const api = {
 
   // Destination / auth / queue
   getDestination: () => call<Destination | null>("get_destination"),
+  refreshDestination: () => call<Destination | null>("refresh_destination"),
   connectDestination: () => call<Destination>("connect_destination"),
   disconnectDestination: () => call<void>("disconnect_destination"),
   listQueue: () => call<QueueItem[]>("list_queue"),

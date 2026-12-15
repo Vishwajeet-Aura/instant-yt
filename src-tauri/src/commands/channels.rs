@@ -60,10 +60,142 @@ async fn fetch_tab(
     let out = run_capture(
         app,
         "yt-dlp",
-        &["--flat-playlist", "-J", "--no-warnings", &url],
+        &[
+            "--flat-playlist",
+            "-J",
+            "--no-warnings",
+            // Flat entries carry no date otherwise; this asks yt-dlp to
+            // approximate upload_date from YouTube's relative labels
+            // ("3 weeks ago"), which is what newest/oldest sorting uses.
+            "--extractor-args",
+            "youtubetab:approximate_date",
+            &url,
+        ],
     )
     .await?;
     serde_json::from_str(&out).map_err(|e| format!("yt-dlp returned invalid JSON: {e}"))
+}
+
+/// view_count is an integer on the Videos tab but may be absent, a float,
+/// or a human string ("1.2K views") elsewhere — accept all three.
+fn parse_view_count(e: &Value) -> Option<i64> {
+    let v = &e["view_count"];
+    if let Some(n) = v.as_i64() {
+        return Some(n);
+    }
+    if let Some(n) = v.as_f64() {
+        return Some(n as i64);
+    }
+    let text = v.as_str()?.trim().trim_end_matches(" views").trim();
+    let (num, mult) = match text.chars().last()? {
+        'K' | 'k' => (&text[..text.len() - 1], 1_000.0),
+        'M' | 'm' => (&text[..text.len() - 1], 1_000_000.0),
+        'B' | 'b' => (&text[..text.len() - 1], 1_000_000_000.0),
+        _ => (text, 1.0),
+    };
+    num.replace(',', "").parse::<f64>().ok().map(|n| (n * mult) as i64)
+}
+
+/// upload_date arrives as YYYYMMDD (exact or approximated); store ISO.
+fn parse_published(e: &Value) -> Option<String> {
+    let d = e["upload_date"].as_str()?;
+    if d.len() == 8 && d.chars().all(|c| c.is_ascii_digit()) {
+        Some(format!("{}-{}-{}", &d[0..4], &d[4..6], &d[6..8]))
+    } else {
+        None
+    }
+}
+
+/// ISO-8601 duration from the Data API ("PT1M30S") to seconds.
+fn parse_iso_duration(text: &str) -> Option<f64> {
+    let mut total = 0.0;
+    let mut num = String::new();
+    let mut seen = false;
+    for c in text.chars() {
+        match c {
+            '0'..='9' | '.' => num.push(c),
+            'W' | 'D' | 'H' | 'M' | 'S' => {
+                let n: f64 = num.parse().ok()?;
+                total += n
+                    * match c {
+                        'W' => 604_800.0,
+                        'D' => 86_400.0,
+                        'H' => 3_600.0,
+                        'M' => 60.0,
+                        _ => 1.0,
+                    };
+                num.clear();
+                seen = true;
+            }
+            'P' | 'T' => {}
+            _ => return None,
+        }
+    }
+    seen.then_some(total)
+}
+
+/// Exact views/date/duration for every video on a channel via the Data
+/// API, using the connected destination's readonly token. Flat yt-dlp
+/// entries (Shorts especially) often lack view counts, and most/least
+/// watched sorting is meaningless without them. 50 ids per call, 1 quota
+/// unit each — a 500-video channel costs ~10 of 10,000 daily units.
+/// Best-effort: callers ignore failure (no destination connected yet).
+async fn backfill_stats(db: &Db, channel_id: i64) -> Result<(), String> {
+    let ids: Vec<String> = {
+        let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+        let mut stmt = conn
+            .prepare("SELECT yt_video_id FROM videos WHERE channel_id=?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([channel_id], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+    };
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let access = crate::commands::auth::access_token(db).await?;
+    let client = reqwest::Client::new();
+    for chunk in ids.chunks(50) {
+        let url = format!(
+            "https://www.googleapis.com/youtube/v3/videos?part=statistics,snippet,contentDetails&id={}",
+            chunk.join(",")
+        );
+        let resp: Value = client
+            .get(&url)
+            .bearer_auth(&access)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .map_err(|e| e.to_string())?;
+        let items = resp["items"].as_array().cloned().unwrap_or_default();
+        if items.is_empty() {
+            return Err(format!("Data API returned no items: {resp}"));
+        }
+        let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+        for item in &items {
+            let Some(vid) = item["id"].as_str() else { continue };
+            let views = item["statistics"]["viewCount"]
+                .as_str()
+                .and_then(|t| t.parse::<i64>().ok());
+            let published = item["snippet"]["publishedAt"].as_str();
+            let duration = item["contentDetails"]["duration"]
+                .as_str()
+                .and_then(parse_iso_duration);
+            conn.execute(
+                "UPDATE videos SET
+                   view_count=COALESCE(?1, view_count),
+                   published_at=COALESCE(?2, published_at),
+                   duration_s=COALESCE(?3, duration_s)
+                 WHERE yt_video_id=?4",
+                params![views, published, duration, vid],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 fn upsert_entries(
@@ -77,7 +209,8 @@ fn upsert_entries(
         let Some(vid) = e["id"].as_str() else { continue };
         let title = e["title"].as_str().unwrap_or("(untitled)");
         let duration = e["duration"].as_f64();
-        let views = e["view_count"].as_i64();
+        let views = parse_view_count(&e);
+        let published = parse_published(&e);
         let thumb = e["thumbnails"]
             .as_array()
             .and_then(|t| t.last())
@@ -85,12 +218,15 @@ fn upsert_entries(
             .map(|s| s.to_string());
         let url = format!("https://www.youtube.com/watch?v={vid}");
         conn.execute(
-            "INSERT INTO videos(channel_id, yt_video_id, kind, title, duration_s, view_count, thumb_url, source_url)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+            "INSERT INTO videos(channel_id, yt_video_id, kind, title, duration_s, view_count, published_at, thumb_url, source_url)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
              ON CONFLICT(yt_video_id) DO UPDATE SET
-               title=excluded.title, duration_s=excluded.duration_s,
-               view_count=excluded.view_count, thumb_url=excluded.thumb_url",
-            params![channel_id, vid, kind, title, duration, views, thumb, url],
+               title=excluded.title,
+               duration_s=COALESCE(excluded.duration_s, videos.duration_s),
+               view_count=COALESCE(excluded.view_count, videos.view_count),
+               published_at=COALESCE(excluded.published_at, videos.published_at),
+               thumb_url=excluded.thumb_url",
+            params![channel_id, vid, kind, title, duration, views, published, thumb, url],
         )
         .map_err(|e| e.to_string())?;
     }
@@ -147,7 +283,9 @@ pub async fn add_channel(
     db: State<'_, Db>,
     url: String,
 ) -> Result<Channel, String> {
-    ingest(&app, &db, &url).await
+    let channel = ingest(&app, &db, &url).await?;
+    let _ = backfill_stats(&db, channel.id).await;
+    Ok(channel)
 }
 
 #[tauri::command]
@@ -164,7 +302,9 @@ pub async fn refresh_channel(
         .map_err(|e| e.to_string())?
     };
     let url = handle.ok_or("channel has no handle stored; re-add it by link")?;
-    ingest(&app, &db, &url).await
+    let channel = ingest(&app, &db, &url).await?;
+    let _ = backfill_stats(&db, channel.id).await;
+    Ok(channel)
 }
 
 #[tauri::command]

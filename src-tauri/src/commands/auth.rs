@@ -217,6 +217,42 @@ pub fn get_destination(db: State<'_, Db>) -> Result<Option<Destination>, String>
     Ok(dest)
 }
 
+/// Re-fetch channel title/avatar (pfp may be set after connecting).
+#[tauri::command]
+pub async fn refresh_destination(db: State<'_, Db>) -> Result<Option<Destination>, String> {
+    let access = access_token(&db).await?;
+    let channel: serde_json::Value = reqwest::Client::new()
+        .get("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true")
+        .bearer_auth(&access)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    let item = &channel["items"][0];
+    if item["id"].as_str().unwrap_or_default().is_empty() {
+        return Ok(None);
+    }
+    let dest = Destination {
+        yt_channel_id: item["id"].as_str().unwrap_or_default().to_string(),
+        title: item["snippet"]["title"].as_str().unwrap_or("My channel").to_string(),
+        avatar_url: item["snippet"]["thumbnails"]["medium"]["url"]
+            .as_str()
+            .or_else(|| item["snippet"]["thumbnails"]["default"]["url"].as_str())
+            .map(|s| s.to_string()),
+    };
+    let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    conn.execute(
+        "INSERT INTO destination(id, yt_channel_id, title, avatar_url) VALUES(1,?1,?2,?3)
+         ON CONFLICT(id) DO UPDATE SET yt_channel_id=excluded.yt_channel_id,
+           title=excluded.title, avatar_url=excluded.avatar_url",
+        rusqlite::params![dest.yt_channel_id, dest.title, dest.avatar_url],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(Some(dest))
+}
+
 #[tauri::command]
 pub fn disconnect_destination(db: State<'_, Db>) -> Result<(), String> {
     if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {

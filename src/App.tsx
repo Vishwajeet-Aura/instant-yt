@@ -6,9 +6,10 @@ import Editor from "./views/Editor";
 import DestinationView from "./views/Destination";
 import SettingsView from "./views/Settings";
 import {
-  IconAlert, IconChevron, IconEditor, IconLibrary, IconLink,
-  IconPlay, IconPlus, IconSettings, IconUpload,
+  IconAlert, IconCheck, IconChevron, IconEditor, IconLibrary, IconLink,
+  IconPlay, IconPlus, IconSettings, IconTrash, IconUpload, IconX,
 } from "./icons";
+import { jobClear, useJob } from "./state/job";
 
 type View = "library" | "editor" | "destination" | "settings";
 
@@ -53,6 +54,17 @@ export default function App() {
       setError(String(e));
     } finally {
       setAdding(false);
+    }
+  }
+
+  async function removeChannel(c: Channel) {
+    if (!window.confirm(`Remove ${c.title}? Its video list is deleted from the app (downloaded files and drafts stay).`)) return;
+    try {
+      await api.removeChannel(c.id);
+      if (activeChannel === c.id) setActiveChannel(null);
+      await reloadChannels();
+    } catch (e) {
+      setError(String(e));
     }
   }
 
@@ -112,7 +124,15 @@ export default function App() {
                   {c.videoCount.toLocaleString()} videos · {c.shortCount.toLocaleString()} shorts
                 </span>
               </span>
-              <IconChevron size={15} className="chev" />
+              <span
+                className="channel-remove"
+                role="button"
+                aria-label={`Remove ${c.title}`}
+                title="Remove channel"
+                onClick={(e) => { e.stopPropagation(); void removeChannel(c); }}
+              >
+                <IconTrash size={14} />
+              </span>
             </button>
           ))}
           {channels.length === 0 && (
@@ -140,6 +160,44 @@ export default function App() {
         {view === "destination" && <DestinationView />}
         {view === "settings" && <SettingsView />}
       </main>
+      <JobIndicator onOpenEditor={() => setView("editor")} />
+    </div>
+  );
+}
+
+/** Floating progress for bulk jobs — visible on every tab. */
+function JobIndicator({ onOpenEditor }: { onOpenEditor: () => void }) {
+  const job = useJob();
+  if (!job) return null;
+  const pct = job.total > 0 ? Math.round((job.done / job.total) * 100) : 0;
+  return (
+    <div className={`job-indicator ${job.status}`} role="status" aria-live="polite">
+      <div className="job-head">
+        {job.status === "running" && <span className="spinner" />}
+        {job.status === "done" && <span className="job-icon ok"><IconCheck size={14} /></span>}
+        {job.status === "error" && <span className="job-icon err"><IconAlert size={14} /></span>}
+        <span className="job-label">
+          {job.status === "running"
+            ? `${job.label} ${Math.min(job.done + 1, job.total)} of ${job.total}`
+            : job.status === "done" ? job.label : "Something failed"}
+        </span>
+        <span className="spacer" />
+        {job.status === "done" && job.kind === "draft" && (
+          <button className="ghost job-open" onClick={onOpenEditor}>Open editor</button>
+        )}
+        <button className="ghost job-close" onClick={jobClear} aria-label="Dismiss">
+          <IconX size={14} />
+        </button>
+      </div>
+      {job.status === "running" && job.currentTitle && (
+        <div className="job-title" title={job.currentTitle}>{job.currentTitle}</div>
+      )}
+      {job.status === "error" && job.error && (
+        <div className="job-title err" title={job.error}>{job.error}</div>
+      )}
+      <span className="progress job-progress">
+        <span style={{ width: `${job.status === "done" ? 100 : pct}%` }} />
+      </span>
     </div>
   );
 }

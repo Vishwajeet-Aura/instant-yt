@@ -14,7 +14,11 @@ export default function DestinationView() {
 
   async function reload() {
     try {
-      setDest(await api.getDestination());
+      const current = await api.getDestination();
+      setDest(current);
+      if (current) {
+        api.refreshDestination().then((fresh) => { if (fresh) setDest(fresh); }).catch(() => {});
+      }
       setQueue(await api.listQueue());
       setError(null);
     } catch (e) { setError(String(e)); }

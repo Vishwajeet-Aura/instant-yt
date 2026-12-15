@@ -1,13 +1,27 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
 import type { DownloadProgress, Video } from "../types";
+import { jobDone, jobError, jobProgress, jobStart, useJob } from "../state/job";
 import {
-  IconAlert, IconCheck, IconDownload, IconFilm, IconPlay,
+  IconAlert, IconCheck, IconChevron, IconDownload, IconFilm, IconPlay,
   IconRefresh, IconSend, IconX, IconZap,
 } from "../icons";
 
 type Filter = "all" | "video" | "short";
+type Sort = "newest" | "oldest" | "views-desc" | "views-asc" | "duration-desc" | "duration-asc" | "title-asc" | "title-desc";
+type StatusFilter = "all" | "listed" | "downloaded" | "drafted" | "uploaded";
+
+const SORTS: [Sort, string][] = [
+  ["newest", "Newest first"],
+  ["oldest", "Oldest first"],
+  ["views-desc", "Most watched"],
+  ["views-asc", "Least watched"],
+  ["duration-desc", "Longest first"],
+  ["duration-asc", "Shortest first"],
+  ["title-asc", "Title A–Z"],
+  ["title-desc", "Title Z–A"],
+];
 
 function fmtDuration(s: number | null) {
   if (s === null) return "";
@@ -44,13 +58,19 @@ export default function Library({
   onOpenEditor: () => void;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
+  const [sort, setSort] = useState<Sort>(() => (localStorage.getItem("instant-yt-sort") as Sort) || "newest");
+  const [status, setStatus] = useState<StatusFilter>("all");
+  const [query, setQuery] = useState("");
   const [videos, setVideos] = useState<Video[]>([]);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [preview, setPreview] = useState<Video | null>(null);
   const [progress, setProgress] = useState<Record<number, DownloadProgress>>({});
-  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selOpen, setSelOpen] = useState(false);
+  const selRef = useRef<HTMLDivElement>(null);
+  const job = useJob();
+  const busy = job?.status === "running";
 
   async function reload() {
     if (channelId === null) { setVideos([]); return; }
@@ -72,16 +92,65 @@ export default function Library({
   }, [channelId, filter]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPreview(null); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setPreview(null); setSelOpen(false); }
+    };
+    const onDown = (e: MouseEvent) => {
+      if (selRef.current && !selRef.current.contains(e.target as Node)) setSelOpen(false);
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousedown", onDown);
+    };
   }, []);
+
+  // Popover closes itself when the selection empties.
+  useEffect(() => { if (selected.size === 0) setSelOpen(false); }, [selected]);
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = videos.filter((v) =>
+      (status === "all" || v.state === status) &&
+      (!q || v.title.toLowerCase().includes(q)));
+    // Undated items sink to the end in both directions; id breaks ties
+    // (ingest order is newest-first, so lower id = newer).
+    const dateKey = (v: Video) => {
+      const t = v.publishedAt ? Date.parse(v.publishedAt) : NaN;
+      return Number.isNaN(t) ? null : t;
+    };
+    const byDate = (dir: 1 | -1) => (a: Video, b: Video) => {
+      const da = dateKey(a); const db = dateKey(b);
+      if (da === null && db === null) return dir * (a.id - b.id);
+      if (da === null) return 1;
+      if (db === null) return -1;
+      return dir * (db - da) || a.id - b.id;
+    };
+    const sorted = [...list];
+    switch (sort) {
+      case "newest": sorted.sort(byDate(1)); break;
+      case "oldest": sorted.sort(byDate(-1)); break;
+      case "views-desc": sorted.sort((a, b) => (b.viewCount ?? -1) - (a.viewCount ?? -1)); break;
+      case "views-asc": sorted.sort((a, b) => (a.viewCount ?? Infinity) - (b.viewCount ?? Infinity)); break;
+      case "duration-desc": sorted.sort((a, b) => (b.durationS ?? -1) - (a.durationS ?? -1)); break;
+      case "duration-asc": sorted.sort((a, b) => (a.durationS ?? Infinity) - (b.durationS ?? Infinity)); break;
+      case "title-asc": sorted.sort((a, b) => a.title.localeCompare(b.title)); break;
+      case "title-desc": sorted.sort((a, b) => b.title.localeCompare(a.title)); break;
+    }
+    return sorted;
+  }, [videos, sort, status, query]);
 
   const counts = useMemo(() => ({
     all: videos.length,
     video: videos.filter((v) => v.kind === "video").length,
     short: videos.filter((v) => v.kind === "short").length,
   }), [videos]);
+
+  const selectedVideos = useMemo(
+    () => [...selected].map((id) => videos.find((v) => v.id === id)).filter((v): v is Video => !!v),
+    [selected, videos],
+  );
 
   function toggle(id: number) {
     setSelected((s) => {
@@ -92,27 +161,35 @@ export default function Library({
   }
 
   async function downloadSelected() {
-    setBusy("Downloading selected…");
+    const items = selectedVideos;
+    if (items.length === 0 || busy) return;
+    jobStart("download", "Downloading", items.length);
     try {
-      for (const id of selected) await api.downloadVideo(id);
+      for (let i = 0; i < items.length; i++) {
+        jobProgress(i, items[i].title);
+        await api.downloadVideo(items[i].id);
+      }
+      jobDone(`Downloaded ${items.length} video${items.length === 1 ? "" : "s"}`);
       await reload();
-    } catch (e) { setError(String(e)); }
-    finally { setBusy(null); }
+    } catch (e) { jobError(String(e)); setError(String(e)); }
   }
 
   async function draftSelected() {
-    setBusy("Creating drafts…");
+    const items = selectedVideos;
+    if (items.length === 0 || busy) return;
+    jobStart("draft", "Preparing drafts", items.length);
     try {
-      for (const id of selected) {
-        const v = videos.find((x) => x.id === id);
-        if (v && !v.localPath) await api.downloadVideo(id);
-        await api.fetchVideoMeta(id).catch(() => undefined);
-        await api.createDraft(id);
+      for (let i = 0; i < items.length; i++) {
+        const v = items[i];
+        jobProgress(i, v.title);
+        if (!v.localPath) await api.downloadVideo(v.id);
+        await api.fetchVideoMeta(v.id).catch(() => undefined);
+        await api.createDraft(v.id);
       }
+      jobDone(`${items.length} draft${items.length === 1 ? "" : "s"} ready in the editor`);
       setSelected(new Set());
       onOpenEditor();
-    } catch (e) { setError(String(e)); }
-    finally { setBusy(null); }
+    } catch (e) { jobError(String(e)); setError(String(e)); }
   }
 
   if (channelId === null) {
@@ -131,7 +208,7 @@ export default function Library({
         <div>
           <h2>{channelTitle ?? "Library"}</h2>
           <div className="sub">
-            {loading ? "Loading…" : `${videos.length.toLocaleString()} ${filter === "all" ? "items" : filter === "video" ? "videos" : "Shorts"}`}
+            {loading ? "Loading…" : `${visible.length.toLocaleString()} of ${videos.length.toLocaleString()} ${filter === "all" ? "items" : filter === "video" ? "videos" : "Shorts"}`}
           </div>
         </div>
         <span className="spacer" />
@@ -144,27 +221,90 @@ export default function Library({
             </button>
           ))}
         </div>
+        <input
+          className="lib-search"
+          type="search"
+          placeholder="Search titles…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          aria-label="Search titles"
+        />
+        <select
+          className="lib-select"
+          value={status}
+          onChange={(e) => setStatus(e.target.value as StatusFilter)}
+          aria-label="Filter by status"
+        >
+          <option value="all">All statuses</option>
+          <option value="listed">Not downloaded</option>
+          <option value="downloaded">Downloaded</option>
+          <option value="drafted">In editor</option>
+          <option value="uploaded">Uploaded</option>
+        </select>
+        <select
+          className="lib-select"
+          value={sort}
+          onChange={(e) => { const v = e.target.value as Sort; setSort(v); localStorage.setItem("instant-yt-sort", v); }}
+          aria-label="Sort videos"
+        >
+          {SORTS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+        </select>
         <button onClick={() => void api.refreshChannel(channelId).then(reload)}>
           <IconRefresh size={15} /> Refresh
         </button>
       </header>
 
       {selected.size > 0 && (
-        <div className="selection-bar">
-          <span className="sel-count"><span>{selected.size}</span> selected</span>
-          <button className="ghost" onClick={() => setSelected(new Set())}>
-            <IconX size={14} /> Clear
-          </button>
-          <span className="spacer" />
-          {busy && <span className="muted" style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
-            <span className="spinner" />{busy}
-          </span>}
-          <button disabled={!!busy} onClick={() => void downloadSelected()}>
-            <IconDownload size={15} /> Download
-          </button>
-          <button className="primary" disabled={!!busy} onClick={() => void draftSelected()}>
-            <IconSend size={15} /> Send to editor
-          </button>
+        <div className="selection-dock" ref={selRef}>
+          {selOpen && (
+            <div className="sel-panel" role="dialog" aria-label="Selected videos">
+              <div className="sel-panel-head">
+                <span><span className="num accent-num">{selected.size}</span> selected</span>
+                <button className="ghost" onClick={() => setSelected(new Set())}>
+                  Clear all
+                </button>
+              </div>
+              <div className="sel-list">
+                {selectedVideos.map((v) => (
+                  <div key={v.id} className="sel-item">
+                    {v.thumbUrl
+                      ? <img className="sel-thumb" src={v.thumbUrl} alt="" loading="lazy" decoding="async" />
+                      : <span className="sel-thumb sel-thumb-fallback"><IconFilm size={16} /></span>}
+                    <span className="sel-title">{v.title}</span>
+                    <span className={v.kind === "short" ? "sel-kind short" : "sel-kind"}>
+                      {v.kind === "short" ? "Short" : "Video"}
+                    </span>
+                    <button className="ghost sel-remove" onClick={() => toggle(v.id)}
+                      aria-label={`Remove ${v.title} from selection`} title="Remove from selection">
+                      <IconX size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="selection-bar">
+            <button className="ghost sel-count" onClick={() => setSelOpen((o) => !o)}
+              aria-expanded={selOpen} title="Show selected videos">
+              <span>{selected.size}</span> selected
+              <IconChevron size={13} className={selOpen ? "chev up" : "chev"} />
+            </button>
+            <button className="ghost" onClick={() => setSelected(new Set())}>
+              <IconX size={14} /> Clear
+            </button>
+            {busy && job && (
+              <span className="muted sel-busy">
+                <span className="spinner" />
+                {job.label} {Math.min(job.done + 1, job.total)} of {job.total}…
+              </span>
+            )}
+            <button disabled={busy} onClick={() => void downloadSelected()}>
+              <IconDownload size={15} /> Download
+            </button>
+            <button className="primary" disabled={busy} onClick={() => void draftSelected()}>
+              <IconSend size={15} /> Send to editor
+            </button>
+          </div>
         </div>
       )}
       {error && (
@@ -193,7 +333,7 @@ export default function Library({
         </div>
       ) : (
         <div className="grid">
-          {videos.map((v, i) => {
+          {visible.map((v, i) => {
             const p = progress[v.id];
             const isSel = selected.has(v.id);
             const views = fmtViews(v.viewCount);

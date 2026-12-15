@@ -1,11 +1,65 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
 import type { Draft } from "../types";
 import {
-  IconAlert, IconCheck, IconClock, IconEditor, IconFilm, IconImage,
+  IconAlert, IconCheck, IconChevron, IconClock, IconEditor, IconFilm, IconImage,
   IconSave, IconTrash, IconUpload,
 } from "../icons";
+import { useJob } from "../state/job";
+
+/* ---------- persisted layout helpers ---------- */
+
+function loadNum(key: string, fallback: number): number {
+  const v = Number(localStorage.getItem(key));
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+/** Pointer-drag helper: calls onMove with total dx from drag start. */
+function startDrag(e: ReactPointerEvent, onMove: (dx: number) => void, onEnd: () => void) {
+  e.preventDefault();
+  const startX = e.clientX;
+  const move = (ev: PointerEvent) => onMove(ev.clientX - startX);
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    document.body.classList.remove("dragging-x");
+    onEnd();
+  };
+  document.body.classList.add("dragging-x");
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
+
+/** Collapsible editor panel; collapse state persists per panel id. */
+function Panel({ id, title, icon, className, children }: {
+  id: string; title: string; icon: ReactNode; className?: string; children: ReactNode;
+}) {
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try { return !!JSON.parse(localStorage.getItem("instant-yt-editor-collapsed") || "{}")[id]; }
+    catch { return false; }
+  });
+  function toggle() {
+    setCollapsed((c) => {
+      try {
+        const map = JSON.parse(localStorage.getItem("instant-yt-editor-collapsed") || "{}");
+        map[id] = !c;
+        localStorage.setItem("instant-yt-editor-collapsed", JSON.stringify(map));
+      } catch { /* storage unavailable */ }
+      return !c;
+    });
+  }
+  return (
+    <div className={`panel${className ? ` ${className}` : ""}${collapsed ? " collapsed" : ""}`}>
+      <button type="button" className="panel-head" onClick={toggle} aria-expanded={!collapsed}>
+        {icon}
+        <span className="panel-title">{title}</span>
+        <IconChevron size={15} className="panel-chev" />
+      </button>
+      <div className="panel-body"><div className="panel-body-inner">{children}</div></div>
+    </div>
+  );
+}
 
 export default function Editor() {
   const [drafts, setDrafts] = useState<Draft[]>([]);
@@ -15,18 +69,49 @@ export default function Editor() {
   const [grabbing, setGrabbing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const job = useJob();
+  const [railW, setRailW] = useState(() => loadNum("instant-yt-editor-rail-w", 272));
+  const [rightW, setRightW] = useState(() => loadNum("instant-yt-editor-right-w", 340));
+  const [descH, setDescH] = useState<number | null>(() => {
+    const v = Number(localStorage.getItem("instant-yt-editor-desc-h"));
+    return Number.isFinite(v) && v > 0 ? v : null;
+  });
+  const [wide, setWide] = useState(() => window.innerWidth > 1080);
+  const railWRef = useRef(railW);
+  const rightWRef = useRef(rightW);
+  const activeIdRef = useRef<number | null>(null);
+  activeIdRef.current = activeId;
 
   const active = drafts.find((d) => d.id === activeId) ?? null;
 
   async function reload() {
     try {
       const list = await api.listDrafts();
-      setDrafts(list);
+      // Keep unsaved local edits on the active draft when a background
+      // job refresh streams new drafts in.
+      setDrafts((prev) => list.map((d) => {
+        const local = prev.find((x) => x.id === d.id);
+        return local && d.id === activeIdRef.current ? local : d;
+      }));
       if (activeId === null && list.length > 0) setActiveId(list[0].id);
     } catch (e) { setError(String(e)); }
     finally { setLoading(false); }
   }
   useEffect(() => { void reload(); }, []);
+
+  useEffect(() => {
+    const onResize = () => setWide(window.innerWidth > 1080);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  // Drafts stream in while a send-to-editor job runs; refresh as each lands.
+  const jobSeq = job?.seq;
+  const jobKind = job?.kind;
+  useEffect(() => {
+    if (jobKind === "draft") void reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobSeq, jobKind]);
 
   function patch(p: Partial<Draft>) {
     if (!active) return;
@@ -81,10 +166,38 @@ export default function Editor() {
     } catch (e) { setError(String(e)); }
   }
 
+  const jobBanner = job && (job.status === "running" || job.status === "error") ? (
+    <div className={job.status === "error" ? "banner error inline job-banner" : "banner inline job-banner"} role="status">
+      {job.status === "running" ? <span className="spinner" /> : <IconAlert size={16} />}
+      <span className="job-banner-text">
+        {job.status === "running"
+          ? <>{job.label} {Math.min(job.done + 1, job.total)} of {job.total}
+              {job.currentTitle && <> — <span className="job-banner-title">{job.currentTitle}</span></>}</>
+          : <>Job failed{job.error ? `: ${job.error}` : ""}</>}
+      </span>
+      {job.status === "running" && (
+        <span className="progress job-banner-progress">
+          <span style={{ width: `${job.total > 0 ? Math.round((job.done / job.total) * 100) : 0}%` }} />
+        </span>
+      )}
+    </div>
+  ) : null;
+
   if (loading) {
     return (
       <div className="editor" aria-busy="true">
-        <div className="draft-rail">
+        <div className="draft-rail" style={{ width: railW }}>
+        <div
+          className="resize-handle rail-handle"
+          role="separator" aria-orientation="vertical" aria-label="Resize drafts list"
+          title="Drag to resize"
+          onPointerDown={(e) => {
+            const start = railWRef.current;
+            startDrag(e,
+              (dx) => { const w = Math.min(440, Math.max(200, start + dx)); railWRef.current = w; setRailW(w); },
+              () => localStorage.setItem("instant-yt-editor-rail-w", String(railWRef.current)));
+          }}
+        />
           <div className="skeleton" style={{ height: 14, width: "45%", marginBottom: 14 }} />
           {Array.from({ length: 4 }).map((_, i) => (
             <div key={i} className="skeleton" style={{ height: 54, marginBottom: 8 }} />
@@ -101,11 +214,14 @@ export default function Editor() {
 
   if (drafts.length === 0) {
     return (
+      <>
+      {jobBanner && <div className="editor-job-wrap">{jobBanner}</div>}
       <div className="empty">
         <span className="empty-icon"><IconEditor size={30} /></span>
         <h3>No drafts yet</h3>
         <p>Select videos in the Library and send them here. Each one becomes a draft you can retitle, re-thumbnail, and queue for the destination channel.</p>
       </div>
+      </>
     );
   }
 
@@ -113,7 +229,18 @@ export default function Editor() {
 
   return (
     <section className="editor">
-      <div className="draft-rail">
+      <div className="draft-rail" style={{ width: railW }}>
+        <div
+          className="resize-handle rail-handle"
+          role="separator" aria-orientation="vertical" aria-label="Resize drafts list"
+          title="Drag to resize"
+          onPointerDown={(e) => {
+            const start = railWRef.current;
+            startDrag(e,
+              (dx) => { const w = Math.min(440, Math.max(200, start + dx)); railWRef.current = w; setRailW(w); },
+              () => localStorage.setItem("instant-yt-editor-rail-w", String(railWRef.current)));
+          }}
+        />
         <div className="side-label">Drafts<span className="num">{drafts.length}</span></div>
         {drafts.map((d) => (
           <button key={d.id} className={d.id === activeId ? "draft active" : "draft"}
@@ -131,6 +258,7 @@ export default function Editor() {
       {active && (
         <div className="draft-main">
           <div className="draft-scroll">
+            {jobBanner}
             <div className="draft-head">
               <h2>Edit draft</h2>
               <button onClick={() => void save()}><IconSave size={15} /> Save draft</button>
@@ -142,10 +270,10 @@ export default function Editor() {
             {error && <div className="banner error inline" role="alert"><IconAlert size={16} /><span>{error}</span></div>}
             {notice && <div className="banner ok inline"><IconCheck size={16} /><span>{notice}</span></div>}
 
-            <div className="draft-cols">
+            <div className="draft-cols"
+              style={wide ? { gridTemplateColumns: `minmax(0, 1fr) 12px ${rightW}px` } : undefined}>
               <div>
-                <div className="panel">
-                  <h3><IconEditor size={16} /> Details</h3>
+                <Panel id="details" title="Details" icon={<IconEditor size={16} />}>
                   <label className="field">
                     <span className="field-head">Title
                       <span className={active.title.length > 100 ? "count over" : "count"}>{active.title.length} / 100</span>
@@ -158,7 +286,14 @@ export default function Editor() {
                       <span className={active.description.length > 5000 ? "count over" : "count"}>{active.description.length.toLocaleString()} / 5,000</span>
                     </span>
                     <textarea rows={9} value={active.description} maxLength={5000}
+                      className="desc-area"
+                      style={descH ? { height: descH } : undefined}
                       placeholder="What viewers see under the video…"
+                      onMouseUp={(e) => {
+                        const h = e.currentTarget.offsetHeight;
+                        setDescH(h);
+                        localStorage.setItem("instant-yt-editor-desc-h", String(h));
+                      }}
                       onChange={(e) => patch({ description: e.target.value })} />
                   </label>
                   <label className="field">
@@ -176,10 +311,9 @@ export default function Editor() {
                       onChange={(e) => patch({ tags: e.target.value.split(",").map((t) => t.trim()).filter(Boolean) })} />
                     <span className="field-hint">Comma separated.</span>
                   </label>
-                </div>
+                </Panel>
 
-                <div className="panel">
-                  <h3><IconFilm size={16} /> Visibility</h3>
+                <Panel id="visibility" title="Visibility" icon={<IconFilm size={16} />}>
                   <div className="privacy-row">
                     <label className="field">
                       <span className="field-head">Privacy</span>
@@ -196,12 +330,25 @@ export default function Editor() {
                       Made for kids
                     </label>
                   </div>
-                </div>
+                </Panel>
               </div>
 
+              {wide && (
+                <div
+                  className="resize-handle col-handle"
+                  role="separator" aria-orientation="vertical" aria-label="Resize editor columns"
+                  title="Drag to resize"
+                  onPointerDown={(e) => {
+                    const start = rightWRef.current;
+                    startDrag(e,
+                      (dx) => { const w = Math.min(560, Math.max(260, start - dx)); rightWRef.current = w; setRightW(w); },
+                      () => localStorage.setItem("instant-yt-editor-right-w", String(rightWRef.current)));
+                  }}
+                />
+              )}
+
               <div>
-                <div className="panel">
-                  <h3><IconImage size={16} /> Thumbnail</h3>
+                <Panel id="thumbnail" title="Thumbnail" icon={<IconImage size={16} />}>
                   <div className="thumb-preview">
                     {active.thumbPath
                       ? <img src={`http://127.0.0.1:47331/file?path=${encodeURIComponent(active.thumbPath)}`} alt="Current thumbnail" />
@@ -227,10 +374,9 @@ export default function Editor() {
                       ))}
                     </div>
                   )}
-                </div>
+                </Panel>
 
-                <div className="panel publish-panel">
-                  <h3><IconUpload size={16} /> Publish</h3>
+                <Panel id="publish" title="Publish" icon={<IconUpload size={16} />} className="publish-panel">
                   <div className="row actions">
                     <button className="primary" onClick={() => void queue(null)}>
                       <IconUpload size={16} /> Post now
@@ -242,7 +388,7 @@ export default function Editor() {
                   <p className="field-hint" style={{ marginTop: 12 }}>
                     Posting saves the draft first, then queues the upload to your destination channel.
                   </p>
-                </div>
+                </Panel>
               </div>
             </div>
           </div>
