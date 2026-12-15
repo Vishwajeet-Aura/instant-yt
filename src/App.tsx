@@ -10,6 +10,9 @@ import {
   IconPlay, IconPlus, IconSettings, IconTrash, IconUpload, IconX,
 } from "./icons";
 import { jobClear, useJob } from "./state/job";
+import {
+  initUploadListener, uploadFlashClear, uploadProgressLabel, useUpload,
+} from "./state/upload";
 import { useReorder } from "./state/useReorder";
 
 type View = "library" | "editor" | "destination" | "settings";
@@ -41,6 +44,7 @@ export default function App() {
   }
 
   useEffect(() => { void reloadChannels(); }, []);
+  useEffect(() => { initUploadListener(); }, []);
 
   async function addChannel() {
     if (!newUrl.trim()) return;
@@ -172,7 +176,10 @@ export default function App() {
         {view === "destination" && <DestinationView />}
         {view === "settings" && <SettingsView />}
       </main>
-      <JobIndicator onOpenEditor={() => setView("editor")} />
+      <div className="indicator-stack">
+        <UploadIndicator onOpenDestination={() => setView("destination")} />
+        <JobIndicator onOpenEditor={() => setView("editor")} />
+      </div>
     </div>
   );
 }
@@ -210,6 +217,56 @@ function JobIndicator({ onOpenEditor }: { onOpenEditor: () => void }) {
       <span className="progress job-progress">
         <span style={{ width: `${job.status === "done" ? 100 : pct}%` }} />
       </span>
+    </div>
+  );
+}
+
+/** Floating upload progress — visible on every tab while posting. */
+function UploadIndicator({ onOpenDestination }: { onOpenDestination: () => void }) {
+  const { current, queuedCount, flash } = useUpload();
+  if (!current && !flash) return null;
+  return (
+    <div
+      className={`job-indicator upload-indicator ${flash ? (flash.kind === "done" ? "done" : "error") : ""}`}
+      role="status"
+      aria-live="polite"
+    >
+      <div className="job-head">
+        {current && <span className="spinner" />}
+        {flash?.kind === "done" && <span className="job-icon ok"><IconCheck size={14} /></span>}
+        {flash?.kind === "failed" && <span className="job-icon err"><IconAlert size={14} /></span>}
+        <span className="job-label">
+          {current
+            ? `Uploading ${Math.floor(current.percent)}%`
+            : flash?.kind === "done"
+              ? flash.scheduled ? "Scheduled on YouTube" : "Posted"
+              : "Upload failed"}
+        </span>
+        <span className="spacer" />
+        <button className="ghost job-open" onClick={onOpenDestination}>View queue</button>
+        {flash && (
+          <button className="ghost job-close" onClick={uploadFlashClear} aria-label="Dismiss">
+            <IconX size={14} />
+          </button>
+        )}
+      </div>
+      <div className="job-title" title={current?.title ?? flash?.title}>
+        {current?.title ?? flash?.title}
+      </div>
+      {current && (
+        <>
+          <span className="progress job-progress">
+            <span style={{ width: `${Math.min(100, current.percent)}%` }} />
+          </span>
+          <div className="upload-meta">
+            {uploadProgressLabel(current)}
+            {queuedCount > 0 && ` · ${queuedCount} more queued`}
+          </div>
+        </>
+      )}
+      {flash?.kind === "failed" && flash.error && (
+        <div className="job-title err" title={flash.error}>{flash.error}</div>
+      )}
     </div>
   );
 }

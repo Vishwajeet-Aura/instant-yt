@@ -148,6 +148,25 @@ pub struct DownloadProgress {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
+pub struct UploadProgress {
+    pub queue_id: i64,
+    pub draft_id: i64,
+    pub title: String,
+    pub sent_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: f64,
+    pub speed_bps: f64,
+    pub eta_seconds: Option<f64>,
+    /// "uploading" | "done" | "failed"
+    pub status: String,
+    /// True when this upload carries a future publishAt (scheduled),
+    /// so the UI can flash "Scheduled on YouTube" instead of "Posted".
+    pub scheduled: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct VideoEditProgress {
     pub draft_id: i64,
     pub percent: f64,

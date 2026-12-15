@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { Destination, QueueItem, QueueStats } from "../types";
 import { useReorder } from "../state/useReorder";
+import { uploadProgressLabel, useUpload } from "../state/upload";
 import {
   IconAlert, IconExternal, IconGrip, IconRefresh, IconTrash, IconUpload,
 } from "../icons";
@@ -13,6 +14,7 @@ export default function DestinationView() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [stats, setStats] = useState<QueueStats | null>(null);
+  const upload = useUpload();
 
   async function reload() {
     try {
@@ -28,6 +30,19 @@ export default function DestinationView() {
     finally { setLoading(false); }
   }
   useEffect(() => { void reload(); }, []);
+
+  const uploadPhase = upload.current
+    ? `uploading:${upload.current.queueId}`
+    : upload.flash
+      ? `${upload.flash.kind}:${upload.flash.queueId}`
+      : "idle";
+  const lastPhase = useRef(uploadPhase);
+  useEffect(() => {
+    if (lastPhase.current !== uploadPhase) {
+      lastPhase.current = uploadPhase;
+      void reload();
+    }
+  }, [uploadPhase]);
 
   async function connect() {
     setBusy(true);
@@ -159,6 +174,18 @@ export default function DestinationView() {
                     <span className="q-title">{q.videoTitle}</span>
                     {q.error && <div className="q-error">{q.error}</div>}
                     {q.note && <div className="q-note">{q.note}</div>}
+                    {q.status === "uploading" && (
+                      upload.current?.queueId === q.id ? (
+                        <div className="q-upload">
+                          <span className="progress q-progress">
+                            <span style={{ width: `${Math.min(100, upload.current.percent)}%` }} />
+                          </span>
+                          <div className="q-upload-label">{uploadProgressLabel(upload.current)}</div>
+                        </div>
+                      ) : (
+                        <div className="q-upload-label" style={{ marginTop: 6 }}>Uploading…</div>
+                      )
+                    )}
                   </td>
                   <td>
                     <span className={pillClass(q.status)} style={{ marginLeft: 0 }}>{statusLabel(q)}</span>

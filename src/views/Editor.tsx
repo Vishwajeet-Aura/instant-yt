@@ -7,6 +7,7 @@ import {
   IconSave, IconSend, IconTrash, IconUpload, IconX,
 } from "../icons";
 import { jobDone, jobError, jobProgress, jobStart, useJob } from "../state/job";
+import { uploadProgressLabel, useUpload } from "../state/upload";
 import { bulkPostCapWarning, bulkResultSummary } from "../state/bulkQueue";
 import BulkScheduleDialog from "../components/BulkScheduleDialog";
 import { useReorder } from "../state/useReorder";
@@ -49,6 +50,7 @@ export default function Editor() {
   const [bulkBusy, setBulkBusy] = useState(false);
   const lastCheckedRef = useRef<number | null>(null);
   const job = useJob();
+  const upload = useUpload();
   const [railW, setRailW] = useState(() => loadNum("instant-yt-editor-rail-w", 272));
   const [rightW, setRightW] = useState(() => loadNum("instant-yt-editor-right-w", 340));
   const [descH, setDescH] = useState<number | null>(() => {
@@ -574,6 +576,27 @@ export default function Editor() {
                       <IconUpload size={16} /> Post now
                     </button>
                   </div>
+                  {upload.current?.draftId === active.id && (
+                    <div className="publish-upload" role="status" aria-live="polite">
+                      <div className="publish-upload-head">
+                        <span className="spinner" />
+                        <span>Uploading {Math.floor(upload.current.percent)}%</span>
+                      </div>
+                      <span className="progress publish-progress">
+                        <span style={{ width: `${Math.min(100, upload.current.percent)}%` }} />
+                      </span>
+                      <div className="q-upload-label">{uploadProgressLabel(upload.current)}</div>
+                    </div>
+                  )}
+                  {upload.flash?.draftId === active.id && (
+                    <p className="field-hint" style={{ marginTop: 10 }}>
+                      {upload.flash.kind === "done"
+                        ? upload.flash.scheduled
+                          ? "Uploaded — scheduled on YouTube, publishes at the chosen time."
+                          : "Posted to your destination channel."
+                        : `Upload failed${upload.flash.error ? `: ${upload.flash.error}` : ""} — retry from Destination.`}
+                    </p>
+                  )}
                   <div className="schedule-box">
                     <label className="schedule-label" htmlFor="schedule-at">
                       <IconClock size={14} /> Schedule for

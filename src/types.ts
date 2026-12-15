@@ -139,6 +139,21 @@ export interface Settings {
   oauthClientSecret: string;
 }
 
+export interface UploadProgress {
+  queueId: number;
+  draftId: number;
+  title: string;
+  sentBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedBps: number;
+  etaSeconds: number | null;
+  status: "uploading" | "done" | "failed";
+  /** True when uploaded private with a future publishAt (scheduled). */
+  scheduled: boolean;
+  error?: string | null;
+}
+
 export interface DownloadProgress {
   videoId: number;
   percent: number;

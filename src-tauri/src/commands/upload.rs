@@ -1,5 +1,8 @@
 use crate::db::Db;
+use crate::models::UploadProgress;
 use std::io::SeekFrom;
+use std::time::Instant;
+use tauri::Emitter;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 #[derive(Clone)]
@@ -24,11 +27,62 @@ pub struct UploadJob {
     pub publish_time_passed: bool,
 }
 
-const CHUNK: usize = 16 * 1024 * 1024; // 16 MiB, multiple of 256 KiB
+// 4 MiB (multiple of 256 KiB): small enough that per-chunk progress
+// updates feel live even on Shorts, large enough to stay efficient.
+const CHUNK: usize = 4 * 1024 * 1024;
+
+/// Emit one "upload-progress" event (mirrors download-progress).
+/// `sent` is bytes YouTube has confirmed; speed/ETA are measured from
+/// `started_at`/`start_offset` so a resumed upload doesn't claim the
+/// already-sent bytes as instant speed.
+#[allow(clippy::too_many_arguments)]
+fn emit_progress(
+    app: &tauri::AppHandle,
+    job: &UploadJob,
+    sent: u64,
+    total: u64,
+    started_at: Instant,
+    start_offset: u64,
+    status: &str,
+    error: Option<String>,
+) {
+    let elapsed = started_at.elapsed().as_secs_f64();
+    let moved = sent.saturating_sub(start_offset) as f64;
+    let speed_bps = if elapsed > 0.05 && moved > 0.0 { moved / elapsed } else { 0.0 };
+    let eta_seconds = if status == "uploading" && speed_bps > 0.0 && sent < total {
+        Some((total - sent) as f64 / speed_bps)
+    } else {
+        None
+    };
+    let _ = app.emit(
+        "upload-progress",
+        UploadProgress {
+            queue_id: job.queue_id,
+            draft_id: job.draft_id,
+            title: job.title.clone(),
+            sent_bytes: sent,
+            total_bytes: total,
+            percent: if total > 0 {
+                (sent as f64 / total as f64 * 100.0).min(100.0)
+            } else {
+                0.0
+            },
+            speed_bps,
+            eta_seconds,
+            status: status.into(),
+            scheduled: job.publish_at.is_some(),
+            error,
+        },
+    );
+}
 
 /// Resumable upload: init session (or resume persisted one), chunked PUT,
 /// then thumbnails.set. Returns the new YouTube video id.
-pub async fn upload_draft(db: &Db, job: &UploadJob) -> Result<String, String> {
+pub async fn upload_draft(
+    app: &tauri::AppHandle,
+    db: &Db,
+    job: &UploadJob,
+) -> Result<String, String> {
     let token = crate::commands::auth::access_token(db).await?;
     let client = reqwest::Client::new();
     let file_len = tokio::fs::metadata(&job.local_path)
@@ -115,7 +169,7 @@ pub async fn upload_draft(db: &Db, job: &UploadJob) -> Result<String, String> {
                 }
                 let mut retry = job.clone();
                 retry.session_url = None;
-                return Box::pin(upload_draft(db, &retry)).await;
+                return Box::pin(upload_draft(app, db, &retry)).await;
             }
             _ => {
                 if let Some(range) = resp.headers().get("range").and_then(|v| v.to_str().ok()) {
@@ -134,6 +188,14 @@ pub async fn upload_draft(db: &Db, job: &UploadJob) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     file.seek(SeekFrom::Start(offset)).await.map_err(|e| e.to_string())?;
 
+    // Progress clock starts once the resume offset is known, so speed
+    // reflects this session's throughput only.
+    let started_at = Instant::now();
+    let start_offset = offset;
+    if video_id.is_none() {
+        emit_progress(app, job, offset, file_len, started_at, start_offset, "uploading", None);
+    }
+
     while video_id.is_none() && offset < file_len {
         let mut buf = vec![0u8; CHUNK];
         let n = file.read(&mut buf).await.map_err(|e| e.to_string())?;
@@ -148,10 +210,16 @@ pub async fn upload_draft(db: &Db, job: &UploadJob) -> Result<String, String> {
             .await
             .map_err(|e| e.to_string())?;
         match resp.status().as_u16() {
-            308 => { offset = end + 1; }
+            308 => {
+                offset = end + 1;
+                emit_progress(
+                    app, job, offset, file_len, started_at, start_offset, "uploading", None,
+                );
+            }
             200 | 201 => {
                 let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
                 video_id = v["id"].as_str().map(|s| s.to_string());
+                offset = file_len;
                 break;
             }
             code => {
@@ -177,6 +245,7 @@ pub async fn upload_draft(db: &Db, job: &UploadJob) -> Result<String, String> {
                 .await;
         }
     }
+    emit_progress(app, job, file_len, file_len, started_at, start_offset, "done", None);
     Ok(video_id)
 }
 

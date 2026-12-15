@@ -1,7 +1,9 @@
 use crate::db::Db;
-use crate::models::{BulkEnqueueItem, BulkEnqueueResult, BulkSkip, QueueItem, QueueStats};
+use crate::models::{
+    BulkEnqueueItem, BulkEnqueueResult, BulkSkip, QueueItem, QueueStats, UploadProgress,
+};
 use rusqlite::params;
-use tauri::State;
+use tauri::{Emitter, State};
 
 fn queue_row(conn: &rusqlite::Connection, id: i64) -> Result<QueueItem, String> {
     conn.query_row(
@@ -243,13 +245,13 @@ pub fn start_worker(app: tauri::AppHandle) {
         }
         loop {
             let db = app.state::<Db>();
-            let _ = run_due(&db).await;
+            let _ = run_due(&app, &db).await;
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
     });
 }
 
-async fn run_due(db: &Db) -> Result<(), String> {
+async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
     let (cap, done_today, due_id): (i64, i64, Option<i64>) = {
         let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
         let cap = crate::db::get_setting(&conn, "uploads_per_day")
@@ -336,7 +338,7 @@ async fn run_due(db: &Db) -> Result<(), String> {
         .map_err(|e| e.to_string())?
     };
 
-    match crate::commands::upload::upload_draft(db, &job).await {
+    match crate::commands::upload::upload_draft(app, db, &job).await {
         Ok(yt_id) => {
             let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
             let note = if job.publish_time_passed {
@@ -355,6 +357,24 @@ async fn run_due(db: &Db) -> Result<(), String> {
             );
         }
         Err(e) => {
+            // Byte counts unknown here (upload_draft owns them); zeros tell
+            // the UI to keep its last-known progress and just flip status.
+            let _ = app.emit(
+                "upload-progress",
+                UploadProgress {
+                    queue_id,
+                    draft_id: job.draft_id,
+                    title: job.title.clone(),
+                    sent_bytes: 0,
+                    total_bytes: 0,
+                    percent: 0.0,
+                    speed_bps: 0.0,
+                    eta_seconds: None,
+                    status: "failed".into(),
+                    scheduled: job.publish_at.is_some(),
+                    error: Some(e.clone()),
+                },
+            );
             let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
             let _ = conn.execute(
                 "UPDATE upload_queue SET status='failed', error=?1 WHERE id=?2",
