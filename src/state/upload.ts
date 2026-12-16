@@ -17,6 +17,7 @@ export interface UploadFlash {
   draftId: number;
   title: string;
   scheduled: boolean;
+  destinationTitle: string | null;
   error: string | null;
 }
 
@@ -77,6 +78,7 @@ function applyProgress(p: UploadProgress) {
       draftId: merged.draftId,
       title: merged.title,
       scheduled: merged.scheduled,
+      destinationTitle: merged.destinationTitle ?? null,
       error: merged.error ?? null,
     },
   });

@@ -133,9 +133,9 @@ export default function SettingsView() {
           <div className="banner inline" role="alert" style={{ marginTop: 14, marginBottom: 0, borderColor: "rgba(251, 191, 36, 0.4)", background: "rgba(251, 191, 36, 0.08)", color: "#fde68a" }}>
             <IconAlert size={16} />
             <span>
-              Your current Google connection was made before auto-comments
+              Your default channel was connected before auto-comments
               existed and can't post comments yet. Go to Destination →
-              Disconnect → Connect again to grant comment permission.
+              remove it and connect again to grant comment permission.
             </span>
           </div>
         )}

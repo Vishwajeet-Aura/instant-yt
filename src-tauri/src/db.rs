@@ -143,6 +143,71 @@ fn migrate(conn: &Connection) -> Result<(), String> {
             conn.execute_batch(backfill).map_err(|e| e.to_string())?;
         }
     }
+    // --- Multiple destination channels ------------------------------
+    // destinations: one row per connected channel (tokens stay in the
+    // OS credential store, keyed by yt_channel_id). The legacy single
+    // `destination` row (id=1) is copied in as the default so existing
+    // installs keep their connection; auth.rs lazily moves the legacy
+    // keyring token to the per-channel key on first use.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS destinations (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           yt_channel_id TEXT NOT NULL UNIQUE,
+           handle TEXT,
+           title TEXT NOT NULL,
+           avatar_url TEXT,
+           sort_order INTEGER NOT NULL DEFAULT 0,
+           is_default INTEGER NOT NULL DEFAULT 0,
+           scopes TEXT,
+           connected_at TEXT NOT NULL DEFAULT (datetime('now'))
+         )",
+    )
+    .map_err(|e| e.to_string())?;
+    let dest_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM destinations", [], |r| r.get(0))
+        .unwrap_or(0);
+    if dest_count == 0 {
+        let scopes = get_setting(conn, "oauth_scopes");
+        conn.execute(
+            "INSERT INTO destinations(yt_channel_id, title, avatar_url, sort_order, is_default, scopes)
+             SELECT yt_channel_id, title, avatar_url, 0, 1, ?1 FROM destination WHERE id=1",
+            rusqlite::params![scopes],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    // Per-draft destination multi-select (JSON array of destination ids).
+    if !table_columns(conn, "drafts")?.iter().any(|c| c == "destination_ids_json") {
+        conn.execute_batch("ALTER TABLE drafts ADD COLUMN destination_ids_json TEXT")
+            .map_err(|e| e.to_string())?;
+    }
+    // Existing drafts default to the current (default) destination.
+    conn.execute_batch(
+        "UPDATE drafts SET destination_ids_json =
+           (SELECT '[' || id || ']' FROM destinations WHERE is_default=1 LIMIT 1)
+         WHERE (destination_ids_json IS NULL OR destination_ids_json='[]')
+           AND EXISTS (SELECT 1 FROM destinations WHERE is_default=1)",
+    )
+    .map_err(|e| e.to_string())?;
+    // Queue rows carry their destination (+ title/avatar snapshot so
+    // history survives removing the destination).
+    for (name, ddl) in [
+        ("destination_id", "ALTER TABLE upload_queue ADD COLUMN destination_id INTEGER"),
+        ("dest_title", "ALTER TABLE upload_queue ADD COLUMN dest_title TEXT"),
+        ("dest_avatar_url", "ALTER TABLE upload_queue ADD COLUMN dest_avatar_url TEXT"),
+    ] {
+        if !table_columns(conn, "upload_queue")?.iter().any(|c| c == name) {
+            conn.execute_batch(ddl).map_err(|e| e.to_string())?;
+        }
+    }
+    conn.execute_batch(
+        "UPDATE upload_queue SET
+           destination_id = (SELECT id FROM destinations WHERE is_default=1 LIMIT 1),
+           dest_title = (SELECT title FROM destinations WHERE is_default=1 LIMIT 1),
+           dest_avatar_url = (SELECT avatar_url FROM destinations WHERE is_default=1 LIMIT 1)
+         WHERE destination_id IS NULL
+           AND EXISTS (SELECT 1 FROM destinations WHERE is_default=1)",
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -153,6 +218,7 @@ pub fn set_order(conn: &mut Connection, table: &str, ids: &[i64]) -> Result<(), 
         "channels" => "UPDATE channels SET sort_order=?1 WHERE id=?2",
         "drafts" => "UPDATE drafts SET sort_order=?1 WHERE id=?2",
         "upload_queue" => "UPDATE upload_queue SET sort_order=?1 WHERE id=?2",
+        "destinations" => "UPDATE destinations SET sort_order=?1 WHERE id=?2",
         _ => return Err(format!("cannot reorder {table}")),
     };
     let tx = conn.transaction().map_err(|e| e.to_string())?;

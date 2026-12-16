@@ -176,3 +176,9 @@ export const IconCopy = ({ size = 15, className }: P) => (
     <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
   </svg>
 );
+
+export const IconStar = ({ size = 15, className }: P) => (
+  <svg {...base(size, className)}>
+    <path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z" />
+  </svg>
+);

@@ -33,7 +33,7 @@ export async function bulkPostCapWarning(count: number): Promise<string | null> 
 export function bulkResultSummary(result: BulkEnqueueResult, verb: string): string {
   const q = result.queued.length;
   const skipped = result.skipped.length;
-  let msg = `${verb} ${q} video${q === 1 ? "" : "s"}`;
+  let msg = `${verb} ${q} upload${q === 1 ? "" : "s"}`;
   if (skipped > 0) {
     const already = result.skipped.filter((s) => s.reason.includes("already")).length;
     msg += ` · skipped ${skipped}`

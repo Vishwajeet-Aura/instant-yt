@@ -3,6 +3,8 @@ import { IconClock, IconX } from "../icons";
 import {
   computeBulkTimes, fmtBulkTime, toLocalInput, windowValid, type DailyWindow,
 } from "../state/bulkSchedule";
+import type { Destination } from "../types";
+import DestinationPicker from "./DestinationPicker";
 
 export interface BulkItem {
   id: number;
@@ -27,11 +29,17 @@ const SPACINGS: [number, string][] = [
 export default function BulkScheduleDialog({
   items,
   busy,
+  destinations,
+  destinationIds,
+  onDestinationIdsChange,
   onConfirm,
   onCancel,
 }: {
   items: BulkItem[];
   busy: boolean;
+  destinations: Destination[];
+  destinationIds: number[];
+  onDestinationIdsChange: (ids: number[]) => void;
   onConfirm: (times: Date[]) => void;
   onCancel: () => void;
 }) {
@@ -59,7 +67,9 @@ export default function BulkScheduleDialog({
     && startDate.getTime() > Date.now() + 5 * 60_000;
   const spacingValid = Number.isFinite(spacingMinutes) && spacingMinutes >= 5;
   const winOk = windowValid(win);
-  const valid = startValid && spacingValid && winOk && items.length > 0;
+  const destCount = Math.max(1, destinationIds.length);
+  const valid = startValid && spacingValid && winOk && items.length > 0
+    && (destinations.length === 0 || destinationIds.length > 0);
 
   const times = useMemo(
     () => (valid && startDate
@@ -87,6 +97,21 @@ export default function BulkScheduleDialog({
         </div>
 
         <div className="bulk-controls">
+          <div className="field">
+            <span className="field-head">Post to</span>
+            <DestinationPicker
+              destinations={destinations}
+              selectedIds={destinationIds}
+              onChange={onDestinationIdsChange}
+            />
+            {destinationIds.length > 1 && (
+              <span className="field-hint">
+                Each video uploads once per channel — {items.length} videos ×{" "}
+                {destinationIds.length} channels = {items.length * destinationIds.length} uploads
+                against the shared daily quota.
+              </span>
+            )}
+          </div>
           <label className="field">
             <span className="field-head">First post</span>
             <input
@@ -187,7 +212,7 @@ export default function BulkScheduleDialog({
           <button className="primary" disabled={!valid || busy}
             onClick={() => onConfirm(times)}>
             {busy ? <span className="spinner" /> : <IconClock size={15} />}
-            Schedule {items.length}
+            Schedule {items.length * destCount}
           </button>
         </div>
       </div>

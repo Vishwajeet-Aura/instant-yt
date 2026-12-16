@@ -54,6 +54,8 @@ export interface Draft {
   editedPath: string | null;
   /** Per-draft auto-comment override; null/empty = Settings template. */
   commentText: string | null;
+  /** Destination channel ids this draft posts to (multi-select). */
+  destinationIds: number[];
 }
 
 export interface TextLayer {
@@ -140,6 +142,9 @@ export interface QueueItem {
   error: string | null;
   createdAt: string;
   note: string | null;
+  destinationId: number | null;
+  destinationTitle: string | null;
+  destinationAvatarUrl: string | null;
   commentId: string | null;
   /** null = not attempted/skipped; pinning is manual (not in the API). */
   commentStatus: "posted" | "failed" | null;
@@ -149,6 +154,8 @@ export interface QueueItem {
 export interface BulkEnqueueItem {
   draftId: number;
   scheduledAt: string | null;
+  /** Empty = draft's own selection, then the default destination. */
+  destinationIds: number[];
 }
 
 export interface BulkSkip {
@@ -171,9 +178,14 @@ export interface QueueStats {
 }
 
 export interface Destination {
+  id: number;
   ytChannelId: string;
+  handle: string | null;
   title: string;
   avatarUrl: string | null;
+  isDefault: boolean;
+  /** This channel's token can post auto-comments (force-ssl). */
+  commentScopeGranted: boolean;
 }
 
 export interface Settings {
@@ -181,7 +193,7 @@ export interface Settings {
   downloadQuality: "h264" | "best";
   autoCommentEnabled: boolean;
   autoCommentTemplate: string;
-  /** Connected token has youtube.force-ssl (can post comments). */
+  /** Default destination's token has youtube.force-ssl (can post comments). */
   commentScopeGranted: boolean;
   /** Browser yt-dlp pulls YouTube cookies from: stops most 403 throttling. */
   cookiesBrowser: "none" | "chrome" | "edge" | "firefox";
@@ -207,6 +219,8 @@ export interface UploadProgress {
   status: "uploading" | "done" | "failed";
   /** True when uploaded private with a future publishAt (scheduled). */
   scheduled: boolean;
+  destinationId: number | null;
+  destinationTitle: string | null;
   error?: string | null;
 }
 
@@ -239,4 +253,15 @@ export interface UpdateProgress {
   totalBytes: number;
   percent: number;
   status: "downloading" | "verifying" | "installing";
+}
+
+export interface ImportFailure {
+  path: string;
+  error: string;
+}
+
+export interface ImportResult {
+  drafts: Draft[];
+  failures: ImportFailure[];
+  copiedBytes: number;
 }

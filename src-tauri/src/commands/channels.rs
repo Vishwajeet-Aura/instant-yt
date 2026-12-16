@@ -352,6 +352,16 @@ pub fn reorder_channels(db: State<'_, Db>, ids: Vec<i64>) -> Result<(), String> 
 #[tauri::command]
 pub fn remove_channel(db: State<'_, Db>, channel_id: i64) -> Result<(), String> {
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    let is_local: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM channels WHERE id=?1 AND yt_channel_id='local'",
+            [channel_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if is_local > 0 {
+        return Err("Local files can't be removed — delete its drafts instead".into());
+    }
     conn.execute("DELETE FROM channels WHERE id=?1", [channel_id])
         .map_err(|e| e.to_string())?;
     Ok(())

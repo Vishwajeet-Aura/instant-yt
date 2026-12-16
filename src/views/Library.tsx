@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
-import type { DownloadProgress, Video } from "../types";
+import type { Destination, DownloadProgress, Video } from "../types";
 import { jobDone, jobError, jobProgress, jobStart, useJob } from "../state/job";
 import {
   IconAlert, IconCheck, IconChevron, IconClock, IconDownload, IconFilm, IconPlay,
-  IconRefresh, IconSend, IconUpload, IconX, IconZap,
+  IconPlus, IconRefresh, IconSend, IconUpload, IconX, IconZap,
 } from "../icons";
 import { bulkPostCapWarning, bulkResultSummary } from "../state/bulkQueue";
 import BulkScheduleDialog from "../components/BulkScheduleDialog";
+import DestinationPicker from "../components/DestinationPicker";
+import { loadBulkDestinationIds, saveBulkDestinationIds } from "../state/destinations";
+import { pickAndImportLocalFiles } from "../state/importLocal";
 
 type Filter = "all" | "video" | "short";
 type Sort = "newest" | "oldest" | "views-desc" | "views-asc" | "duration-desc" | "duration-asc" | "title-asc" | "title-desc";
@@ -87,9 +90,19 @@ export default function Library({
   const [bulkScheduleOpen, setBulkScheduleOpen] = useState(false);
   const [bulkFailures, setBulkFailures] = useState<BulkFailures | null>(null);
   const [bulkDelaySecs, setBulkDelaySecs] = useState(3);
+  const [destinations, setDestinations] = useState<Destination[]>([]);
+  const [bulkDestIds, setBulkDestIds] = useState<number[]>([]);
   useEffect(() => {
     void api.getSettings().then((st) => setBulkDelaySecs(st.bulkDelaySecs)).catch(() => undefined);
+    void api.listDestinations().then((list) => {
+      setDestinations(list);
+      setBulkDestIds(loadBulkDestinationIds(list));
+    }).catch(() => undefined);
   }, []);
+  function changeBulkDestIds(ids: number[]) {
+    setBulkDestIds(ids);
+    saveBulkDestinationIds(ids);
+  }
   const selRef = useRef<HTMLDivElement>(null);
   const job = useJob();
   const busy = job?.status === "running";
@@ -268,14 +281,18 @@ export default function Library({
    */
   async function draftAndQueue(times: Date[] | null, items: Video[] = selectedVideos) {
     if (items.length === 0 || busy) return;
+    if (destinations.length > 0 && bulkDestIds.length === 0) {
+      setError("Pick at least one destination channel for the bulk post.");
+      return;
+    }
     if (times === null) {
-      const warning = await bulkPostCapWarning(items.length);
+      const warning = await bulkPostCapWarning(items.length * Math.max(1, bulkDestIds.length));
       if (warning && !window.confirm(warning)) return;
     }
     setBulkFailures(null);
     jobStart("queue", times ? "Scheduling posts" : "Queueing posts", items.length);
     const failures: BulkFailure[] = [];
-    const ready: { draftId: number; scheduledAt: string | null }[] = [];
+    const ready: { draftId: number; scheduledAt: string | null; destinationIds: number[] }[] = [];
     let downloadedAny = false;
     for (let i = 0; i < items.length; i++) {
       const v = items[i];
@@ -288,7 +305,7 @@ export default function Library({
           await api.downloadVideo(v.id);
         }
         await api.fetchVideoMeta(v.id).catch(() => undefined);
-        ready.push({ draftId: (await api.createDraft(v.id)).id, scheduledAt });
+        ready.push({ draftId: (await api.createDraft(v.id)).id, scheduledAt, destinationIds: bulkDestIds });
       } catch (e) {
         failures.push({ video: v, error: String(e), scheduledAt });
       }
@@ -328,7 +345,10 @@ export default function Library({
       <div className="empty">
         <span className="empty-icon"><IconFilm size={30} /></span>
         <h3>No channel selected</h3>
-        <p>Add a source channel from the sidebar and its videos and Shorts will land here, ready to pick from.</p>
+        <p>Add a source channel from the sidebar and its videos and Shorts will land here, ready to pick from. Or import video files straight from this PC — you can also drag them onto the window.</p>
+        <button className="primary" onClick={() => void pickAndImportLocalFiles().then((n) => { if (n > 0) onOpenEditor(); })}>
+          <IconPlus size={15} /> Import local videos…
+        </button>
       </div>
     );
   }
@@ -380,6 +400,10 @@ export default function Library({
         >
           {SORTS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
         </select>
+        <button onClick={() => void pickAndImportLocalFiles().then((n) => { if (n > 0) onOpenEditor(); })}
+          title="Import video files from this PC as drafts (or drag them onto the window)">
+          <IconPlus size={15} /> Import local
+        </button>
         <button onClick={() => void api.refreshChannel(channelId).then(reload)}>
           <IconRefresh size={15} /> Refresh
         </button>
@@ -412,6 +436,18 @@ export default function Library({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+          {destinations.length > 0 && (
+            <div className="selection-dest-row">
+              <span className="selection-dest-label">Post to</span>
+              <DestinationPicker
+                compact
+                showHint={false}
+                destinations={destinations}
+                selectedIds={bulkDestIds}
+                onChange={changeBulkDestIds}
+              />
             </div>
           )}
           <div className="selection-bar">
@@ -450,6 +486,9 @@ export default function Library({
         <BulkScheduleDialog
           items={selectedVideos.map((v) => ({ id: v.id, title: v.title }))}
           busy={busy}
+          destinations={destinations}
+          destinationIds={bulkDestIds}
+          onDestinationIdsChange={changeBulkDestIds}
           onCancel={() => setBulkScheduleOpen(false)}
           onConfirm={(times) => void draftAndQueue(times)}
         />

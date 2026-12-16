@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod channels;
 pub mod download;
+pub mod local_import;
 pub mod open_url;
 pub mod drafts;
 pub mod queue;

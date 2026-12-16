@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  BulkEnqueueItem, BulkEnqueueResult, Channel, Destination, Draft, DraftMediaInfo, QueueItem, QueueStats, Settings, UpdateCheck, Video, VideoEditSettings,
+  BulkEnqueueItem, BulkEnqueueResult, Channel, Destination, Draft, DraftMediaInfo, ImportResult, QueueItem, QueueStats, Settings, UpdateCheck, Video, VideoEditSettings,
 } from "./types";
 
 /**
@@ -29,6 +29,7 @@ export const api = {
 
   // Download / media
   downloadVideo: (videoId: number) => call<Video>("download_video", { videoId }),
+  importLocalFiles: (paths: string[]) => call<ImportResult>("import_local_files", { paths }),
   extractFrames: (videoId: number, count: number) =>
     call<string[]>("extract_frames", { videoId, count }),
   previewUrl: (videoId: number) => call<string>("preview_url", { videoId }),
@@ -50,15 +51,21 @@ export const api = {
   resetVideoEdit: (draftId: number) => call<Draft>("reset_video_edit", { draftId }),
   convertDraftToShorts: (draftId: number) => call<Draft>("convert_draft_to_shorts", { draftId }),
 
-  // Destination / auth / queue
-  getDestination: () => call<Destination | null>("get_destination"),
-  refreshDestination: () => call<Destination | null>("refresh_destination"),
+  // Destinations / auth / queue
+  listDestinations: () => call<Destination[]>("list_destinations"),
+  refreshDestination: (destinationId: number) =>
+    call<Destination | null>("refresh_destination", { destinationId }),
   connectDestination: () => call<Destination>("connect_destination"),
-  disconnectDestination: () => call<void>("disconnect_destination"),
+  disconnectDestination: (destinationId: number) =>
+    call<void>("disconnect_destination", { destinationId }),
+  setDefaultDestination: (destinationId: number) =>
+    call<void>("set_default_destination", { destinationId }),
+  reorderDestinations: (ids: number[]) => call<void>("reorder_destinations", { ids }),
   listQueue: () => call<QueueItem[]>("list_queue"),
-  enqueueDraft: (draftId: number, scheduledAt: string | null) =>
-    call<QueueItem>("enqueue_draft", { draftId, scheduledAt }),
-  postNow: (draftId: number) => call<QueueItem>("post_now", { draftId }),
+  enqueueDraft: (draftId: number, scheduledAt: string | null, destinationIds: number[]) =>
+    call<QueueItem[]>("enqueue_draft", { draftId, scheduledAt, destinationIds }),
+  postNow: (draftId: number, destinationIds: number[]) =>
+    call<QueueItem[]>("post_now", { draftId, destinationIds }),
   removeQueueItem: (queueId: number) => call<void>("remove_queue_item", { queueId }),
   retryQueueItem: (queueId: number) => call<QueueItem>("retry_queue_item", { queueId }),
   retryQueueComment: (queueId: number) => call<QueueItem>("retry_queue_comment", { queueId }),

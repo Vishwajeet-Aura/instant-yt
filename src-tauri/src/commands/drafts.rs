@@ -39,7 +39,7 @@ pub fn draft_row(conn: &rusqlite::Connection, id: i64) -> Result<Draft, String> 
     conn.query_row(
         "SELECT id, video_id, title, description, tags_json, links_json, thumb_path,
                 trim_start_s, trim_end_s, privacy, category_id, made_for_kids, updated_at,
-                edit_json, edited_path, comment_text
+                edit_json, edited_path, comment_text, destination_ids_json
          FROM drafts WHERE id=?1",
         [id],
         |r| {
@@ -62,6 +62,10 @@ pub fn draft_row(conn: &rusqlite::Connection, id: i64) -> Result<Draft, String> 
                 edit_json: r.get(13)?,
                 edited_path: r.get(14)?,
                 comment_text: r.get(15)?,
+                destination_ids: r
+                    .get::<_, Option<String>>(16)?
+                    .and_then(|j| serde_json::from_str(&j).ok())
+                    .unwrap_or_default(),
             })
         },
     )
@@ -100,11 +104,23 @@ pub fn create_draft(db: State<'_, Db>, video_id: i64) -> Result<Draft, String> {
     // (no content loss); upload skips appending ones already present.
     let links = extract_links(&description);
     let links_json = serde_json::to_string(&links).unwrap_or_else(|_| "[]".into());
+    // New drafts start aimed at the default destination.
+    let default_dest: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM destinations ORDER BY is_default DESC, sort_order, id LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    let dest_json = serde_json::to_string(
+        &default_dest.map(|id| vec![id]).unwrap_or_default(),
+    )
+    .unwrap_or_else(|_| "[]".into());
     conn.execute(
-        "INSERT INTO drafts(video_id, title, description, tags_json, links_json, sort_order)
-         VALUES(?1,?2,?3,?4,?5,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM drafts))
+        "INSERT INTO drafts(video_id, title, description, tags_json, links_json, sort_order, destination_ids_json)
+         VALUES(?1,?2,?3,?4,?5,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM drafts),?6)
          ON CONFLICT(video_id) DO NOTHING",
-        params![video_id, title, description, tags_json, links_json],
+        params![video_id, title, description, tags_json, links_json, dest_json],
     )
     .map_err(|e| e.to_string())?;
     // Existing draft created before extraction (or before meta was
@@ -141,11 +157,25 @@ pub fn save_draft(db: State<'_, Db>, draft: Draft) -> Result<Draft, String> {
         return Err("description is over YouTube's 5000 character limit".into());
     }
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    // Keep only ids of destinations that still exist, deduped, in order.
+    let mut dest_ids: Vec<i64> = Vec::new();
+    for id in &draft.destination_ids {
+        let exists = conn
+            .query_row("SELECT COUNT(*) FROM destinations WHERE id=?1", [id], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or(0)
+            > 0;
+        if exists && !dest_ids.contains(id) {
+            dest_ids.push(*id);
+        }
+    }
     conn.execute(
         "UPDATE drafts SET title=?1, description=?2, tags_json=?3, links_json=?4,
                 trim_start_s=?5, trim_end_s=?6, privacy=?7, category_id=?8,
-                made_for_kids=?9, comment_text=?10, updated_at=datetime('now')
-         WHERE id=?11",
+                made_for_kids=?9, comment_text=?10, destination_ids_json=?11,
+                updated_at=datetime('now')
+         WHERE id=?12",
         params![
             draft.title,
             draft.description,
@@ -157,6 +187,7 @@ pub fn save_draft(db: State<'_, Db>, draft: Draft) -> Result<Draft, String> {
             draft.category_id,
             draft.made_for_kids as i64,
             draft.comment_text.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            serde_json::to_string(&dest_ids).unwrap_or_else(|_| "[]".into()),
             draft.id
         ],
     )

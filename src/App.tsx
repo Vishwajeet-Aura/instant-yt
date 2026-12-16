@@ -19,6 +19,8 @@ import { useReorder } from "./state/useReorder";
 import {
   initUpdateListener, loadVersion, openUpdateModal, startupUpdateCheck, useUpdate,
 } from "./state/update";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { importLocalPaths, isVideoPath } from "./state/importLocal";
 
 type View = "library" | "editor" | "destination" | "settings";
 
@@ -36,6 +38,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [newUrl, setNewUrl] = useState("");
   const [adding, setAdding] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
 
   async function reloadChannels() {
     try {
@@ -69,6 +72,38 @@ export default function App() {
     };
     document.addEventListener("click", onClick);
     return () => document.removeEventListener("click", onClick);
+  }, []);
+
+  // Drag local video files anywhere onto the window to import them
+  // as drafts. Tauri gives real file paths (HTML5 drop would not).
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let live = true;
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (event.payload.type === "enter" || event.payload.type === "over") {
+          setDragOver(true);
+        } else if (event.payload.type === "leave") {
+          setDragOver(false);
+        } else if (event.payload.type === "drop") {
+          setDragOver(false);
+          const paths = event.payload.paths;
+          if (paths.some(isVideoPath)) {
+            void importLocalPaths(paths).then((n) => {
+              if (n > 0) {
+                void reloadChannels();
+                setView("editor");
+              }
+            });
+          } else if (paths.length > 0) {
+            void importLocalPaths(paths); // surfaces the "no video files" note
+          }
+        }
+      })
+      .then((un) => { if (live) unlisten = un; else un(); })
+      .catch(() => undefined);
+    return () => { live = false; unlisten?.(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function addChannel() {
@@ -165,15 +200,17 @@ export default function App() {
                   {c.videoCount.toLocaleString()} videos · {c.shortCount.toLocaleString()} shorts
                 </span>
               </span>
-              <span
-                className="channel-remove"
-                role="button"
-                aria-label={`Remove ${c.title}`}
-                title="Remove channel"
-                onClick={(e) => { e.stopPropagation(); void removeChannel(c); }}
-              >
-                <IconTrash size={14} />
-              </span>
+              {c.ytChannelId !== "local" && (
+                <span
+                  className="channel-remove"
+                  role="button"
+                  aria-label={`Remove ${c.title}`}
+                  title="Remove channel"
+                  onClick={(e) => { e.stopPropagation(); void removeChannel(c); }}
+                >
+                  <IconTrash size={14} />
+                </span>
+              )}
             </button>
           ))}
           {channels.length === 0 && (
@@ -202,6 +239,17 @@ export default function App() {
         {view === "destination" && <DestinationView />}
         {view === "settings" && <SettingsView />}
       </main>
+      {dragOver && (
+        <div className="drop-overlay" aria-hidden="true">
+          <div className="drop-overlay-box">
+            <IconUpload size={30} />
+            <span className="drop-overlay-title">Drop videos to import</span>
+            <span className="drop-overlay-sub">
+              They become drafts, copied into the app — originals stay untouched.
+            </span>
+          </div>
+        </div>
+      )}
       <UpdateModal />
       <div className="indicator-stack">
         <UploadIndicator onOpenDestination={() => setView("destination")} />
@@ -279,6 +327,9 @@ function UploadIndicator({ onOpenDestination }: { onOpenDestination: () => void 
       </div>
       <div className="job-title" title={current?.title ?? flash?.title}>
         {current?.title ?? flash?.title}
+        {(current?.destinationTitle ?? flash?.destinationTitle) && (
+          <span className="job-dest"> → {current?.destinationTitle ?? flash?.destinationTitle}</span>
+        )}
       </div>
       {current && (
         <>

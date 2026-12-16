@@ -9,7 +9,8 @@ fn queue_row(conn: &rusqlite::Connection, id: i64) -> Result<QueueItem, String> 
     conn.query_row(
         "SELECT q.id, q.draft_id, d.title, q.scheduled_at, q.status, q.attempts,
                 q.yt_video_id, q.error, q.created_at, q.note,
-                q.comment_id, q.comment_status, q.comment_error
+                q.comment_id, q.comment_status, q.comment_error,
+                q.destination_id, q.dest_title, q.dest_avatar_url
          FROM upload_queue q JOIN drafts d ON d.id=q.draft_id WHERE q.id=?1",
         [id],
         |r| {
@@ -27,6 +28,9 @@ fn queue_row(conn: &rusqlite::Connection, id: i64) -> Result<QueueItem, String> 
                 comment_id: r.get(10)?,
                 comment_status: r.get(11)?,
                 comment_error: r.get(12)?,
+                destination_id: r.get(13)?,
+                destination_title: r.get(14)?,
+                destination_avatar_url: r.get(15)?,
             })
         },
     )
@@ -50,16 +54,67 @@ pub fn list_queue(db: State<'_, Db>) -> Result<Vec<QueueItem>, String> {
     ids.iter().map(|id| queue_row(&conn, *id)).collect()
 }
 
-fn enqueue(db: &Db, draft_id: i64, scheduled_at: Option<String>) -> Result<QueueItem, String> {
-    let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
-    enqueue_conn(&conn, draft_id, scheduled_at)
+/// Resolve which destinations an enqueue targets: explicit selection,
+/// else the draft's own selection, else the default destination.
+/// Ids of removed destinations are dropped; error when nothing remains
+/// (no channel connected / selection pointed at removed channels).
+fn resolve_destinations(
+    conn: &rusqlite::Connection,
+    draft_id: i64,
+    requested: &[i64],
+) -> Result<Vec<crate::models::Destination>, String> {
+    let mut ids: Vec<i64> = requested.to_vec();
+    if ids.is_empty() {
+        let json: Option<String> = conn
+            .query_row(
+                "SELECT destination_ids_json FROM drafts WHERE id=?1",
+                [draft_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        ids = json
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
+    }
+    let mut dests: Vec<crate::models::Destination> = Vec::new();
+    for id in ids {
+        if let Some(d) = crate::commands::auth::destination_by_id(conn, id) {
+            if !dests.iter().any(|x| x.id == d.id) {
+                dests.push(d);
+            }
+        }
+    }
+    if dests.is_empty() {
+        if let Some(d) = crate::commands::auth::default_destination(conn) {
+            dests.push(d);
+        }
+    }
+    if dests.is_empty() {
+        return Err("no destination channel connected — connect one in Destination first".into());
+    }
+    Ok(dests)
 }
 
+fn enqueue(
+    db: &Db,
+    draft_id: i64,
+    scheduled_at: Option<String>,
+    destination_ids: &[i64],
+) -> Result<Vec<QueueItem>, String> {
+    let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+    enqueue_conn(&conn, draft_id, scheduled_at, destination_ids)
+}
+
+/// Fan out: one queue row per destination, same draft details/edit.
+/// Each row uploads independently (own token, session, comment,
+/// publishAt verify). Destinations where this draft is already live
+/// in the queue are skipped; error only when nothing could queue.
 fn enqueue_conn(
     conn: &rusqlite::Connection,
     draft_id: i64,
     scheduled_at: Option<String>,
-) -> Result<QueueItem, String> {
+    destination_ids: &[i64],
+) -> Result<Vec<QueueItem>, String> {
     // A draft must have a downloaded file before it can upload.
     let (local, draft_order): (Option<String>, i64) = conn
         .query_row(
@@ -72,39 +127,55 @@ fn enqueue_conn(
     if local.is_none() {
         return Err("download the video before queueing it".into());
     }
-    // One live queue entry per draft: a double-click (or Post now +
-    // Schedule) must never upload the same video twice.
-    let live: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM upload_queue
-             WHERE draft_id=?1 AND status IN ('queued','uploading')",
-            [draft_id],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    if live > 0 {
-        return Err("this draft is already in the upload queue".into());
-    }
-    // A failed row for this draft may hold a resumable session whose
-    // baked-in metadata (schedule/privacy/title) no longer matches
-    // this enqueue — never let a later retry reuse it.
+    let dests = resolve_destinations(conn, draft_id, destination_ids)?;
+    // Failed rows for this draft may hold resumable sessions whose
+    // baked-in metadata no longer matches this enqueue — never let a
+    // later retry reuse them.
     let _ = conn.execute(
         "UPDATE upload_queue SET resumable_session_url=NULL, session_publish_at=NULL
          WHERE draft_id=?1 AND status='failed'",
         [draft_id],
     );
-    conn.execute(
-        "INSERT INTO upload_queue(draft_id, scheduled_at, sort_order) VALUES(?1,?2,?3)",
-        params![draft_id, scheduled_at, draft_order],
-    )
-    .map_err(|e| e.to_string())?;
-    let id = conn.last_insert_rowid();
+    let mut queued = Vec::new();
+    let mut already: Vec<String> = Vec::new();
+    for dest in &dests {
+        // One live queue entry per (draft, destination): a double-click
+        // must never upload the same video twice to the same channel,
+        // while other channels still get their copy.
+        let live: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM upload_queue
+                 WHERE draft_id=?1 AND destination_id=?2
+                   AND status IN ('queued','uploading')",
+                params![draft_id, dest.id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if live > 0 {
+            already.push(dest.title.clone());
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO upload_queue(draft_id, scheduled_at, sort_order,
+                                      destination_id, dest_title, dest_avatar_url)
+             VALUES(?1,?2,?3,?4,?5,?6)",
+            params![draft_id, scheduled_at, draft_order, dest.id, dest.title, dest.avatar_url],
+        )
+        .map_err(|e| e.to_string())?;
+        queued.push(queue_row(conn, conn.last_insert_rowid())?);
+    }
+    if queued.is_empty() {
+        return Err(format!(
+            "this draft is already in the upload queue for {}",
+            already.join(", ")
+        ));
+    }
     conn.execute(
         "UPDATE videos SET state='queued' WHERE id=(SELECT video_id FROM drafts WHERE id=?1)",
         [draft_id],
     )
     .map_err(|e| e.to_string())?;
-    queue_row(conn, id)
+    Ok(queued)
 }
 
 #[tauri::command]
@@ -112,14 +183,19 @@ pub fn enqueue_draft(
     db: State<'_, Db>,
     draft_id: i64,
     scheduled_at: Option<String>,
-) -> Result<QueueItem, String> {
-    enqueue(&db, draft_id, scheduled_at)
+    destination_ids: Vec<i64>,
+) -> Result<Vec<QueueItem>, String> {
+    enqueue(&db, draft_id, scheduled_at, &destination_ids)
 }
 
 /// Post now = queue with no schedule; the worker picks it up immediately.
 #[tauri::command]
-pub fn post_now(db: State<'_, Db>, draft_id: i64) -> Result<QueueItem, String> {
-    enqueue(&db, draft_id, None)
+pub fn post_now(
+    db: State<'_, Db>,
+    draft_id: i64,
+    destination_ids: Vec<i64>,
+) -> Result<Vec<QueueItem>, String> {
+    enqueue(&db, draft_id, None, &destination_ids)
 }
 
 /// Bulk post / bulk schedule: enqueue many drafts in ONE transaction, in
@@ -136,8 +212,8 @@ pub fn bulk_enqueue_drafts(
     let mut queued = Vec::new();
     let mut skipped = Vec::new();
     for item in &items {
-        match enqueue_conn(&tx, item.draft_id, item.scheduled_at.clone()) {
-            Ok(q) => queued.push(q),
+        match enqueue_conn(&tx, item.draft_id, item.scheduled_at.clone(), &item.destination_ids) {
+            Ok(rows) => queued.extend(rows),
             Err(reason) => {
                 let title: String = tx
                     .query_row("SELECT title FROM drafts WHERE id=?1", [item.draft_id], |r| r.get(0))
@@ -269,7 +345,7 @@ pub fn render_comment(template: &str, override_text: Option<&str>, title: &str, 
 pub fn comment_error_message(status: u16, body: &str) -> String {
     let lower = body.to_lowercase();
     if lower.contains("insufficient") {
-        return "Reconnect destination to enable auto-comments (the current connection lacks comment permission)".into();
+        return "Reconnect this destination channel to enable auto-comments (its connection lacks comment permission)".into();
     }
     if lower.contains("commentsdisabled") || lower.contains("comments are disabled") {
         return "Comments are disabled on this video".into();
@@ -298,7 +374,7 @@ async fn post_auto_comment(db: &Db, queue_id: i64, yt_video_id: &str) {
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| "\u{1F6D2} Product link:\n{links}".into());
         let row = conn.query_row(
-            "SELECT d.title, d.links_json, d.comment_text
+            "SELECT d.title, d.links_json, d.comment_text, q.destination_id
              FROM upload_queue q JOIN drafts d ON d.id=q.draft_id WHERE q.id=?1",
             [queue_id],
             |r| {
@@ -307,18 +383,23 @@ async fn post_auto_comment(db: &Db, queue_id: i64, yt_video_id: &str) {
                     r.get::<_, String>(0)?,
                     serde_json::from_str::<Vec<String>>(&links_json).unwrap_or_default(),
                     r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
                 ))
             },
         );
         match row {
-            Ok((title, links, over)) => render_comment(&template, over.as_deref(), &title, &links),
+            Ok((title, links, over, dest_id)) => {
+                render_comment(&template, over.as_deref(), &title, &links)
+                    .map(|text| (text, dest_id))
+            }
             Err(_) => None,
         }
     };
-    let Some(text) = prepared else { return };
+    let Some((text, destination_id)) = prepared else { return };
 
     let result: Result<String, String> = async {
-        let access = crate::commands::auth::access_token(db).await?;
+        // Comment as the channel the video was posted to.
+        let access = crate::commands::auth::access_token_for(db, destination_id).await?;
         let resp = reqwest::Client::new()
             .post("https://www.googleapis.com/youtube/v3/commentThreads?part=snippet")
             .bearer_auth(&access)
@@ -436,6 +517,7 @@ async fn verify_scheduled(
     app: &tauri::AppHandle,
     db: &Db,
     queue_id: i64,
+    destination_id: Option<i64>,
     yt_video_id: &str,
     publish_at: &str,
     made_for_kids: bool,
@@ -469,7 +551,7 @@ async fn verify_scheduled(
             ))
         }
     };
-    let access = match crate::commands::auth::access_token(db).await {
+    let access = match crate::commands::auth::access_token_for(db, destination_id).await {
         Ok(t) => t,
         Err(e) => {
             let note = format!("Uploaded with publishAt={publish_at} but verification could not run ({e}) — check it in YouTube Studio");
@@ -617,7 +699,7 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
                     CASE WHEN q.scheduled_at IS NOT NULL
                          THEN CAST(strftime('%s', q.scheduled_at) AS INTEGER)
                               - CAST(strftime('%s', 'now') AS INTEGER) END,
-                    q.session_publish_at
+                    q.session_publish_at, q.destination_id, q.dest_title
              FROM upload_queue q
              JOIN drafts d ON d.id=q.draft_id
              JOIN videos v ON v.id=d.video_id
@@ -653,6 +735,8 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
                     publish_at: r.get(11)?,
                     scheduled_at: r.get(12)?,
                     session_publish_at: r.get(14)?,
+                    destination_id: r.get(15)?,
+                    destination_title: r.get(16)?,
                 })
             },
         )
@@ -681,8 +765,9 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
         }
     }
     crate::commands::upload::log_upload(app, &format!(
-        "queue={queue_id} draft={} decision scheduled_at={:?} publish_at={:?} publish_in_secs={publish_in_secs:?} reuse_session={}",
-        job.draft_id, job.scheduled_at, job.publish_at, job.session_url.is_some()
+        "queue={queue_id} draft={} destination={:?} ({:?}) decision scheduled_at={:?} publish_at={:?} publish_in_secs={publish_in_secs:?} reuse_session={}",
+        job.draft_id, job.destination_id, job.destination_title,
+        job.scheduled_at, job.publish_at, job.session_url.is_some()
     ));
     // Scheduled item whose publish time is past or <5 min away, with
     // no matching session already registered on YouTube: fail loudly.
@@ -758,7 +843,7 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
             // if YouTube has it public/unscheduled.
             let schedule_note = match &job.publish_at {
                 Some(publish_at) => {
-                    Some(verify_scheduled(app, db, queue_id, &yt_id, publish_at, job.made_for_kids).await)
+                    Some(verify_scheduled(app, db, queue_id, job.destination_id, &yt_id, publish_at, job.made_for_kids).await)
                 }
                 None => None,
             };
@@ -798,6 +883,8 @@ async fn run_due(app: &tauri::AppHandle, db: &Db) -> Result<(), String> {
                     eta_seconds: None,
                     status: "failed".into(),
                     scheduled: job.publish_at.is_some(),
+                    destination_id: job.destination_id,
+                    destination_title: job.destination_title.clone(),
                     error: Some(e.clone()),
                 },
             );
@@ -869,6 +956,6 @@ mod comment_tests {
             Some("Gel: https://x.co/1"),
         );
         let msg = comment_error_message(403, "{\"error\":{\"errors\":[{\"reason\":\"insufficientPermissions\"}]}}");
-        assert!(msg.contains("Reconnect destination"), "{msg}");
+        assert!(msg.contains("Reconnect this destination"), "{msg}");
     }
 }

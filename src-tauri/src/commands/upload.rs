@@ -29,6 +29,9 @@ pub struct UploadJob {
     /// created. The session is reused only if this still equals
     /// `publish_at`; otherwise its baked-in metadata is stale.
     pub session_publish_at: Option<String>,
+    /// Destination channel this row uploads to (own token/session).
+    pub destination_id: Option<i64>,
+    pub destination_title: Option<String>,
 }
 
 /// Minimum lead time for a scheduled publish. YouTube needs the
@@ -139,9 +142,31 @@ fn emit_progress(
             eta_seconds,
             status: status.into(),
             scheduled: job.publish_at.is_some(),
+            destination_id: job.destination_id,
+            destination_title: job.destination_title.clone(),
             error,
         },
     );
+}
+
+/// Upload MIME type from the file extension (local imports may be
+/// mov/mkv/webm, not just the mp4 downloads produce).
+fn content_type_for(path: &str) -> &'static str {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    match ext.as_str() {
+        "mov" => "video/quicktime",
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        "avi" => "video/x-msvideo",
+        "wmv" => "video/x-ms-wmv",
+        "flv" => "video/x-flv",
+        "mpg" | "mpeg" => "video/mpeg",
+        _ => "video/mp4",
+    }
 }
 
 /// Resumable upload: init session (or resume persisted one), chunked PUT,
@@ -151,7 +176,7 @@ pub async fn upload_draft(
     db: &Db,
     job: &UploadJob,
 ) -> Result<String, String> {
-    let token = crate::commands::auth::access_token(db).await?;
+    let token = crate::commands::auth::access_token_for(db, job.destination_id).await?;
     let client = reqwest::Client::new();
     let file_len = tokio::fs::metadata(&job.local_path)
         .await
@@ -212,7 +237,7 @@ pub async fn upload_draft(
                 .post("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status")
                 .bearer_auth(&token)
                 .header("X-Upload-Content-Length", file_len.to_string())
-                .header("X-Upload-Content-Type", "video/mp4")
+                .header("X-Upload-Content-Type", content_type_for(&job.local_path))
                 .json(&body)
                 .send()
                 .await
@@ -227,8 +252,9 @@ pub async fn upload_draft(
                 .ok_or("upload init returned no session URL")?
                 .to_string();
             log_upload(app, &format!(
-                "queue={} draft={} session init scheduled_at={:?} publish_at={:?} privacy={}",
-                job.queue_id, job.draft_id, job.scheduled_at, job.publish_at,
+                "queue={} draft={} destination={:?} ({:?}) session init scheduled_at={:?} publish_at={:?} privacy={}",
+                job.queue_id, job.draft_id, job.destination_id, job.destination_title,
+                job.scheduled_at, job.publish_at,
                 if job.publish_at.is_some() { "private" } else { &job.privacy }
             ));
             // Persist so a crash/restart resumes instead of restarting,

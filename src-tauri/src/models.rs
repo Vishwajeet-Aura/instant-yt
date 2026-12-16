@@ -58,6 +58,10 @@ pub struct Draft {
     pub edited_path: Option<String>,
     /// Per-draft auto-comment override; null/empty = Settings template.
     pub comment_text: Option<String>,
+    /// Destination channel ids this draft posts to (multi-select).
+    /// Empty = fall back to the default destination at queue time.
+    #[serde(default)]
+    pub destination_ids: Vec<i64>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -76,6 +80,11 @@ pub struct QueueItem {
     /// Auto-comment outcome: null (not attempted/skipped) |
     /// "posted" | "failed". Pinning is not in the YouTube API, so a
     /// posted comment still needs a manual pin in Studio.
+    /// Destination this row uploads to (snapshot title/avatar so the
+    /// row still reads correctly after the destination is removed).
+    pub destination_id: Option<i64>,
+    pub destination_title: Option<String>,
+    pub destination_avatar_url: Option<String>,
     pub comment_id: Option<String>,
     pub comment_status: Option<String>,
     pub comment_error: Option<String>,
@@ -87,6 +96,10 @@ pub struct QueueItem {
 pub struct BulkEnqueueItem {
     pub draft_id: i64,
     pub scheduled_at: Option<String>,
+    /// Destinations for this draft; empty = draft's own selection,
+    /// then the default destination.
+    #[serde(default)]
+    pub destination_ids: Vec<i64>,
 }
 
 #[derive(Serialize, Clone)]
@@ -119,12 +132,20 @@ pub struct QueueStats {
     pub scheduled_on_youtube: i64,
 }
 
+/// A connected destination channel. Refresh tokens live in the OS
+/// credential store keyed by yt_channel_id, never in the DB.
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Destination {
+    pub id: i64,
     pub yt_channel_id: String,
+    pub handle: Option<String>,
     pub title: String,
     pub avatar_url: Option<String>,
+    pub is_default: bool,
+    /// This channel's token was granted youtube.force-ssl, so
+    /// auto-comments can post on it.
+    pub comment_scope_granted: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -200,6 +221,8 @@ pub struct UploadProgress {
     /// True when this upload carries a future publishAt (scheduled),
     /// so the UI can flash "Scheduled on YouTube" instead of "Posted".
     pub scheduled: bool,
+    pub destination_id: Option<i64>,
+    pub destination_title: Option<String>,
     pub error: Option<String>,
 }
 
@@ -236,4 +259,21 @@ pub struct DraftMediaInfo {
     /// Why this draft would NOT land as a Short (landscape / >3 min),
     /// null when fine or not a Short.
     pub shorts_issue: Option<String>,
+}
+
+/// One failed file in a local import batch (the rest still import).
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportFailure {
+    pub path: String,
+    pub error: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub drafts: Vec<Draft>,
+    pub failures: Vec<ImportFailure>,
+    /// Total bytes copied into the app media dir.
+    pub copied_bytes: u64,
 }

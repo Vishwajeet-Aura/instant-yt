@@ -17,9 +17,15 @@ pub fn get_settings(db: State<'_, Db>) -> Result<Settings, String> {
         auto_comment_template: get_setting(&conn, "auto_comment_template")
             .filter(|v| !v.trim().is_empty())
             .unwrap_or(d.auto_comment_template),
-        comment_scope_granted: get_setting(&conn, "oauth_scopes")
-            .map(|v| v.contains("youtube.force-ssl"))
-            .unwrap_or(false),
+        // Default destination's scope (per-channel warnings live in
+        // the Destination view); legacy setting as fallback.
+        comment_scope_granted: crate::commands::auth::default_destination(&conn)
+            .map(|d| d.comment_scope_granted)
+            .unwrap_or_else(|| {
+                get_setting(&conn, "oauth_scopes")
+                    .map(|v| v.contains("youtube.force-ssl"))
+                    .unwrap_or(false)
+            }),
         cookies_browser: get_setting(&conn, "cookies_browser")
             .filter(|v| ["none", "chrome", "edge", "firefox"].contains(&v.as_str()))
             .unwrap_or(d.cookies_browser),

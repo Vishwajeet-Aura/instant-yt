@@ -4,25 +4,31 @@ import type { Destination, QueueItem, QueueStats, Settings } from "../types";
 import { useReorder } from "../state/useReorder";
 import { uploadProgressLabel, useUpload } from "../state/upload";
 import {
-  IconAlert, IconExternal, IconGrip, IconRefresh, IconTrash, IconUpload,
+  IconAlert, IconExternal, IconGrip, IconPlus, IconRefresh, IconStar,
+  IconTrash, IconUpload,
 } from "../icons";
 
 export default function DestinationView() {
-  const [dest, setDest] = useState<Destination | null>(null);
+  const [dests, setDests] = useState<Destination[]>([]);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [stats, setStats] = useState<QueueStats | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [filterDest, setFilterDest] = useState<number | null>(null);
   const upload = useUpload();
 
   async function reload() {
     try {
-      const current = await api.getDestination();
-      setDest(current);
-      if (current) {
-        api.refreshDestination().then((fresh) => { if (fresh) setDest(fresh); }).catch(() => {});
+      const list = await api.listDestinations();
+      setDests(list);
+      // Refresh title/avatar per channel in the background (pfp may be
+      // set after connecting); failures keep the stored values.
+      for (const d of list) {
+        api.refreshDestination(d.id).then((fresh) => {
+          if (fresh) setDests((prev) => prev.map((x) => (x.id === fresh.id ? fresh : x)));
+        }).catch(() => {});
       }
       setQueue(await api.listQueue());
       setStats(await api.queueStats().catch(() => null));
@@ -48,17 +54,45 @@ export default function DestinationView() {
 
   async function connect() {
     setBusy(true);
-    try { setDest(await api.connectDestination()); await reload(); }
+    try { await api.connectDestination(); await reload(); }
     catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   }
 
+  async function remove(d: Destination) {
+    if (!window.confirm(
+      `Remove ${d.title}? Its Google connection is deleted from this PC. `
+      + "Queued uploads for it will fail; videos already posted stay on YouTube. "
+      + "You can reconnect it any time.",
+    )) return;
+    try {
+      await api.disconnectDestination(d.id);
+      if (filterDest === d.id) setFilterDest(null);
+      await reload();
+    } catch (e) { setError(String(e)); }
+  }
+
+  const destReorder = useReorder(dests, (next) => {
+    setDests(next);
+    api.reorderDestinations(next.map((d) => d.id)).catch((e) => {
+      setError(String(e));
+      void reload();
+    });
+  });
+
   // Only not-yet-started items can move; uploading/done/failed keep slots.
+  const visibleQueue = filterDest === null
+    ? queue
+    : queue.filter((q) => q.destinationId === filterDest);
   const queueReorder = useReorder(
-    queue,
+    visibleQueue,
     (next) => {
-      setQueue(next);
-      api.reorderQueue(next.map((q) => q.id)).catch((e) => {
+      // Persist against the full queue order, filtered rows keep slots.
+      const nextIds = new Set(next.map((q) => q.id));
+      let i = 0;
+      const merged = queue.map((q) => (nextIds.has(q.id) ? next[i++] : q));
+      setQueue(merged);
+      api.reorderQueue(merged.map((q) => q.id)).catch((e) => {
         setError(String(e));
         void reload();
       });
@@ -85,51 +119,98 @@ export default function DestinationView() {
       month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
     });
 
+  const scopeMissing = dests.filter((d) => !d.commentScopeGranted);
+
   return (
     <section className="page">
       <div className="page-head">
-        <h2>Destination channel</h2>
-        <p>Everything you post lands here. Uploads go through the YouTube Data API — 100 uploads per day per Google Cloud project.</p>
+        <h2>Destination channels</h2>
+        <p>
+          Connect every channel you post to, then pick destinations per draft —
+          one click can fan a video out to several channels. Uploads share one
+          quota: 100 per day per Google Cloud project, across all channels
+          connected with the same OAuth client.
+        </p>
       </div>
 
       {error && <div className="banner error inline" role="alert"><IconAlert size={16} /><span>{error}</span></div>}
 
       {loading ? (
         <div className="skeleton" style={{ height: 94, marginBottom: 26 }} aria-busy="true" />
-      ) : dest ? (
-        <div className="dest-card">
-          {dest.avatarUrl
-            ? <img className="avatar" src={dest.avatarUrl} alt="" decoding="async" />
-            : <span className="avatar avatar-fallback">{dest.title.charAt(0).toUpperCase()}</span>}
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="dest-name">{dest.title}</div>
-            <div className="dest-sub"><span className="live-dot" /> Connected — ready to receive uploads</div>
-          </div>
-          <button className="danger" onClick={() => void api.disconnectDestination().then(reload)}>
-            Disconnect
-          </button>
-        </div>
-      ) : (
+      ) : dests.length === 0 ? (
         <div className="dest-card">
           <span className="avatar avatar-fallback"><IconUpload size={22} /></span>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="dest-name">No channel connected</div>
-            <div className="dest-sub">Connect the Google account that owns your new channel.</div>
+            <div className="dest-sub">Connect the Google account that owns your channel — pick the channel in Google's picker.</div>
           </div>
           <button className="primary" disabled={busy} onClick={() => void connect()}>
             {busy ? <span className="spinner" /> : null}
             {busy ? "Waiting for Google sign-in…" : "Connect with Google"}
           </button>
         </div>
+      ) : (
+        <>
+          <div className="dest-list">
+            {dests.map((d) => (
+              <div key={d.id}
+                className={"dest-card" + destReorder.rowClass(d)}
+                tabIndex={0}
+                title="Drag to reorder · Alt+↑/↓ moves"
+                {...destReorder.rowProps(d)}>
+                <span className="drag-grip" aria-hidden="true"><IconGrip size={14} /></span>
+                {d.avatarUrl
+                  ? <img className="avatar" src={d.avatarUrl} alt="" decoding="async" />
+                  : <span className="avatar avatar-fallback">{d.title.charAt(0).toUpperCase()}</span>}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="dest-name">
+                    {d.title}
+                    {d.isDefault && <span className="dest-default-badge"><IconStar size={11} /> Default</span>}
+                  </div>
+                  <div className="dest-sub">
+                    <span className="live-dot" />
+                    {d.handle ? `${d.handle} · ` : ""}Connected — ready to receive uploads
+                    {!d.commentScopeGranted && settings?.autoCommentEnabled
+                      ? " · no comment permission"
+                      : ""}
+                  </div>
+                </div>
+                {!d.isDefault && (
+                  <button className="ghost"
+                    onClick={() => void api.setDefaultDestination(d.id).then(reload).catch((e) => setError(String(e)))}
+                    title="New drafts aim here by default">
+                    <IconStar size={15} /> Make default
+                  </button>
+                )}
+                <button className="ghost danger" onClick={() => void remove(d)}
+                  aria-label={`Remove ${d.title}`}>
+                  <IconTrash size={15} /> Remove
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="row" style={{ marginBottom: 22 }}>
+            <button disabled={busy} onClick={() => void connect()}>
+              {busy ? <span className="spinner" /> : <IconPlus size={15} />}
+              {busy ? "Waiting for Google sign-in…" : "Connect another channel"}
+            </button>
+            <span className="field-hint" style={{ marginTop: 0 }}>
+              Sign in and pick a different channel in Google's picker — brand
+              accounts and other Google accounts both work.
+            </span>
+          </div>
+        </>
       )}
 
-      {dest && settings?.autoCommentEnabled && !settings.commentScopeGranted && (
+      {settings?.autoCommentEnabled && scopeMissing.length > 0 && (
         <div className="banner inline" role="alert" style={{ borderColor: "rgba(251, 191, 36, 0.4)", background: "rgba(251, 191, 36, 0.08)", color: "#fde68a" }}>
           <IconAlert size={16} />
           <span>
-            Auto-comments are on, but this Google connection predates them and
-            can't post comments. Disconnect and connect again to grant
-            comment permission — uploads keep working either way.
+            Auto-comments are on, but {scopeMissing.map((d) => d.title).join(", ")}
+            {scopeMissing.length === 1 ? " was" : " were"} connected before
+            auto-comments existed and can't post comments. Remove and reconnect
+            {scopeMissing.length === 1 ? " it" : " them"} to grant comment
+            permission — uploads keep working either way.
           </span>
         </div>
       )}
@@ -137,7 +218,7 @@ export default function DestinationView() {
       <div className="section-head">
         <h3>Upload queue{queue.length > 0 && <span className="muted num"> · {queue.length}</span>}</h3>
         {stats && (
-          <span className="muted num" title="Daily pacing cap (Settings). Queued items beyond today's allowance upload on following days; scheduled videos already on YouTube publish on time regardless.">
+          <span className="muted num" title="Daily pacing cap (Settings), shared across all destination channels. Queued items beyond today's allowance upload on following days; scheduled videos already on YouTube publish on time regardless.">
             {stats.doneToday} of {stats.uploadsPerDay} uploaded today
             {stats.dueQueued > 0 ? ` · ${stats.dueQueued} waiting to upload` : ""}
             {stats.scheduledOnYoutube > 0 ? ` · ${stats.scheduledOnYoutube} scheduled on YouTube` : ""}
@@ -158,22 +239,45 @@ export default function DestinationView() {
         </button>
       </div>
 
+      {dests.length > 1 && (
+        <div className="queue-filter" role="group" aria-label="Filter queue by channel">
+          <button className={filterDest === null ? "preset-chip on" : "preset-chip"}
+            aria-pressed={filterDest === null} onClick={() => setFilterDest(null)}>
+            All channels
+          </button>
+          {dests.map((d) => (
+            <button key={d.id}
+              className={filterDest === d.id ? "preset-chip on" : "preset-chip"}
+              aria-pressed={filterDest === d.id}
+              onClick={() => setFilterDest(filterDest === d.id ? null : d.id)}>
+              {d.avatarUrl && <img className="queue-filter-avatar" src={d.avatarUrl} alt="" decoding="async" />}
+              {d.title}
+              <span className="num muted">
+                {queue.filter((q) => q.destinationId === d.id).length}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {loading ? (
         <div className="skeleton" style={{ height: 160 }} aria-busy="true" />
-      ) : queue.length === 0 ? (
+      ) : visibleQueue.length === 0 ? (
         <div className="empty" style={{ padding: "48px 32px" }}>
           <span className="empty-icon"><IconUpload size={28} /></span>
-          <h3>Queue is empty</h3>
-          <p>Post or schedule a draft from the Editor and it will show up here with its upload status.</p>
+          <h3>{queue.length === 0 ? "Queue is empty" : "Nothing for this channel"}</h3>
+          <p>{queue.length === 0
+            ? "Post or schedule a draft from the Editor and it will show up here with its upload status."
+            : "No uploads target this channel yet."}</p>
         </div>
       ) : (
         <div className="queue-wrap">
           <table className="queue">
             <thead>
-              <tr><th aria-label="Reorder" /><th>Video</th><th>Status</th><th>Publishes</th><th>Attempts</th><th /></tr>
+              <tr><th aria-label="Reorder" /><th>Video</th><th>Channel</th><th>Status</th><th>Publishes</th><th>Attempts</th><th /></tr>
             </thead>
             <tbody>
-              {queue.map((q) => (
+              {visibleQueue.map((q) => (
                 <tr key={q.id} className={queueReorder.rowClass(q).trim() || undefined}
                   tabIndex={q.status === "queued" ? 0 : undefined}
                   title={q.status === "queued" ? "Drag to reorder · Alt+↑/↓ moves" : undefined}
@@ -210,6 +314,14 @@ export default function DestinationView() {
                         <div className="q-upload-label" style={{ marginTop: 6 }}>Uploading…</div>
                       )
                     )}
+                  </td>
+                  <td>
+                    <span className="q-dest" title={q.destinationTitle ?? undefined}>
+                      {q.destinationAvatarUrl
+                        ? <img className="q-dest-avatar" src={q.destinationAvatarUrl} alt="" decoding="async" />
+                        : <span className="q-dest-avatar fallback">{(q.destinationTitle ?? "?").charAt(0).toUpperCase()}</span>}
+                      <span className="q-dest-name">{q.destinationTitle ?? "—"}</span>
+                    </span>
                   </td>
                   <td>
                     <span className={pillClass(q.status)} style={{ marginLeft: 0 }}>{statusLabel(q)}</span>

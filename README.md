@@ -19,7 +19,16 @@ parallel fragment downloads, local range-server preview.
 > re-upload. Re-uploading other people's content can violate YouTube's
 > policies and reused-content monetization rules.
 
-## Features (MVP)
+## Features
+
+- **Multiple destination channels** — connect every channel you post to
+  (pick each in Google's channel picker), choose destinations per draft
+  or per bulk batch, and fan one video out to several channels; each
+  uploads independently. The 100 uploads/day quota is per Google Cloud
+  project and shared across channels using the same OAuth client.
+- **Post from local files** — drag video files (mp4/mov/mkv/webm/…)
+  onto the window or use Import local; they're copied into the app and
+  become drafts with the full editor. (MVP)
 
 - Add channels by link or @handle; per-channel tabs; Videos/Shorts filter
 - In-app preview (YouTube embed before download, local player after)

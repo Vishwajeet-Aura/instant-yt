@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
-import type { Draft } from "../types";
+import type { Destination, Draft } from "../types";
 import {
   IconAlert, IconCheck, IconClock, IconEditor, IconFilm, IconGrip, IconImage,
   IconSave, IconSend, IconTrash, IconUpload, IconX,
-} from "../icons";
+IconPlus, } from "../icons";
 import { jobDone, jobError, jobProgress, jobStart, useJob } from "../state/job";
 import { uploadProgressLabel, useUpload } from "../state/upload";
 import { bulkPostCapWarning, bulkResultSummary } from "../state/bulkQueue";
 import BulkScheduleDialog from "../components/BulkScheduleDialog";
+import DestinationPicker from "../components/DestinationPicker";
+import {
+  destinationSummary, loadBulkDestinationIds, saveBulkDestinationIds,
+} from "../state/destinations";
+import { pickAndImportLocalFiles } from "../state/importLocal";
 import { useReorder } from "../state/useReorder";
 import Panel from "../components/Panel";
 import VideoEditPanel from "../components/VideoEditPanel";
@@ -48,6 +53,18 @@ export default function Editor() {
   const [checked, setChecked] = useState<Set<number>>(new Set());
   const [bulkScheduleOpen, setBulkScheduleOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [destinations, setDestinations] = useState<Destination[]>([]);
+  const [bulkDestIds, setBulkDestIds] = useState<number[]>([]);
+  useEffect(() => {
+    void api.listDestinations().then((list) => {
+      setDestinations(list);
+      setBulkDestIds(loadBulkDestinationIds(list));
+    }).catch(() => undefined);
+  }, []);
+  function changeBulkDestIds(ids: number[]) {
+    setBulkDestIds(ids);
+    saveBulkDestinationIds(ids);
+  }
   const lastCheckedRef = useRef<number | null>(null);
   const job = useJob();
   const upload = useUpload();
@@ -201,14 +218,20 @@ export default function Editor() {
       setError("Pick a time at least 5 minutes ahead — the upload needs to finish before YouTube can schedule the publish.");
       return;
     }
+    if (destinations.length > 0 && active.destinationIds.length === 0) {
+      setError("Pick at least one destination channel in the Publish panel.");
+      return;
+    }
     setQueueing(true);
     try {
       await api.saveDraft(active);
-      if (scheduledAt === null) await api.postNow(active.id);
-      else await api.enqueueDraft(active.id, scheduledAt);
+      const rows = scheduledAt === null
+        ? await api.postNow(active.id, active.destinationIds)
+        : await api.enqueueDraft(active.id, scheduledAt, active.destinationIds);
+      const where = destinationSummary(destinations, rows.map((r) => r.destinationId ?? -1));
       setNotice(scheduledAt === null
-        ? "Queued to post now."
-        : `Uploading now — YouTube will publish it ${new Date(scheduledAt).toLocaleString()}.`);
+        ? `Queued to post now to ${where}.`
+        : `Uploading now to ${where} — YouTube will publish ${rows.length > 1 ? "them" : "it"} ${new Date(scheduledAt).toLocaleString()}.`);
     } catch (e) { setError(String(e)); }
     finally { setQueueing(false); }
   }
@@ -252,6 +275,7 @@ export default function Editor() {
         items.map((d, i) => ({
           draftId: d.id,
           scheduledAt: times[i] ? times[i]!.toISOString() : null,
+          destinationIds: bulkDestIds,
         })),
       );
       const summary = bulkResultSummary(result, verb);
@@ -268,7 +292,11 @@ export default function Editor() {
 
   async function bulkPostNow() {
     if (checkedDrafts.length === 0 || bulkBusy) return;
-    const warning = await bulkPostCapWarning(checkedDrafts.length);
+    if (destinations.length > 0 && bulkDestIds.length === 0) {
+      setError("Pick at least one destination channel for the bulk post.");
+      return;
+    }
+    const warning = await bulkPostCapWarning(checkedDrafts.length * Math.max(1, bulkDestIds.length));
     if (warning && !window.confirm(warning)) return;
     await bulkEnqueue(checkedDrafts.map(() => null), "Queued");
   }
@@ -352,7 +380,10 @@ export default function Editor() {
       <div className="empty">
         <span className="empty-icon"><IconEditor size={30} /></span>
         <h3>No drafts yet</h3>
-        <p>Select videos in the Library and send them here. Each one becomes a draft you can retitle, re-thumbnail, and queue for the destination channel.</p>
+        <p>Select videos in the Library and send them here, or import video files from this PC — drag them onto the window, or pick them. Each one becomes a draft you can edit and queue for your channels.</p>
+        <button className="primary" onClick={() => void pickAndImportLocalFiles().then(() => void reload())}>
+          <IconPlus size={15} /> Import local videos…
+        </button>
       </div>
       </>
     );
@@ -428,6 +459,17 @@ export default function Editor() {
                 <span className="dot" />
                 <span>{d.thumbPath ? "Thumbnail set" : "No thumbnail"}</span>
                 {d.editedPath && <><span className="dot" /><span className="draft-edited">Edited</span></>}
+                {destinations.length > 1 && d.destinationIds.length > 0 && (
+                  <span className="draft-dests" title={`Posts to ${destinationSummary(destinations, d.destinationIds)}`}>
+                    {d.destinationIds.slice(0, 3).map((id) => {
+                      const dest = destinations.find((x) => x.id === id);
+                      return dest?.avatarUrl
+                        ? <img key={id} className="draft-dest-avatar" src={dest.avatarUrl} alt="" decoding="async" />
+                        : <span key={id} className="draft-dest-avatar fallback">{dest?.title.charAt(0).toUpperCase() ?? "?"}</span>;
+                    })}
+                    {d.destinationIds.length > 3 && <span className="draft-dest-more">+{d.destinationIds.length - 3}</span>}
+                  </span>
+                )}
               </span>
             </button>
             <button
@@ -613,6 +655,14 @@ export default function Editor() {
                 </Panel>
 
                 <Panel id="publish" title="Publish" icon={<IconUpload size={16} />} className="publish-panel">
+                  <div className="field">
+                    <span className="field-head">Post to</span>
+                    <DestinationPicker
+                      destinations={destinations}
+                      selectedIds={active.destinationIds}
+                      onChange={(ids) => patch({ destinationIds: ids })}
+                    />
+                  </div>
                   <div className="row actions">
                     <button className="primary" disabled={queueing} onClick={() => void queue(null)}>
                       <IconUpload size={16} /> Post now
@@ -635,7 +685,7 @@ export default function Editor() {
                       {upload.flash.kind === "done"
                         ? upload.flash.scheduled
                           ? "Uploaded — scheduled on YouTube, publishes at the chosen time."
-                          : "Posted to your destination channel."
+                          : `Posted${upload.flash.destinationTitle ? ` to ${upload.flash.destinationTitle}` : ""}.`
                         : `Upload failed${upload.flash.error ? `: ${upload.flash.error}` : ""} — retry from Destination.`}
                     </p>
                   )}
@@ -676,7 +726,8 @@ export default function Editor() {
                     </p>
                   </div>
                   <p className="field-hint" style={{ marginTop: 12 }}>
-                    Posting saves the draft first, then queues the upload to your destination channel.
+                    Posting saves the draft first, then queues one upload per
+                    selected channel — each posts independently.
                   </p>
                 </Panel>
               </div>
@@ -688,6 +739,18 @@ export default function Editor() {
 
       {checked.size > 0 && (
         <div className="selection-dock bulk-dock">
+          {destinations.length > 0 && (
+            <div className="selection-dest-row">
+              <span className="selection-dest-label">Post to</span>
+              <DestinationPicker
+                compact
+                showHint={false}
+                destinations={destinations}
+                selectedIds={bulkDestIds}
+                onChange={changeBulkDestIds}
+              />
+            </div>
+          )}
           <div className="selection-bar">
             <span className="sel-count"><span>{checked.size}</span> selected</span>
             <button className="ghost" disabled={bulkBusy} onClick={() => setChecked(new Set())}>
@@ -711,6 +774,9 @@ export default function Editor() {
         <BulkScheduleDialog
           items={checkedDrafts.map((d) => ({ id: d.id, title: d.title }))}
           busy={bulkBusy}
+          destinations={destinations}
+          destinationIds={bulkDestIds}
+          onDestinationIdsChange={changeBulkDestIds}
           onCancel={() => setBulkScheduleOpen(false)}
           onConfirm={(times) => void bulkEnqueue(times, "Scheduled")}
         />
