@@ -6,6 +6,7 @@ import Library from "./views/Library";
 import Editor from "./views/Editor";
 import DestinationView from "./views/Destination";
 import SettingsView from "./views/Settings";
+import UpdateModal from "./components/UpdateModal";
 import {
   IconAlert, IconCheck, IconChevron, IconEditor, IconGrip, IconLibrary, IconLink,
   IconPlay, IconPlus, IconSettings, IconTrash, IconUpload, IconX,
@@ -15,6 +16,9 @@ import {
   initUploadListener, uploadFlashClear, uploadProgressLabel, useUpload,
 } from "./state/upload";
 import { useReorder } from "./state/useReorder";
+import {
+  initUpdateListener, loadVersion, openUpdateModal, startupUpdateCheck, useUpdate,
+} from "./state/update";
 
 type View = "library" | "editor" | "destination" | "settings";
 
@@ -46,6 +50,13 @@ export default function App() {
 
   useEffect(() => { void reloadChannels(); }, []);
   useEffect(() => { initUploadListener(); }, []);
+  useEffect(() => {
+    initUpdateListener();
+    void loadVersion();
+    // Quiet startup check (Settings toggle); modal only if an update exists.
+    const t = setTimeout(() => void startupUpdateCheck(), 2500);
+    return () => clearTimeout(t);
+  }, []);
   // External links open in the system browser (webview ignores _blank).
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
@@ -171,6 +182,7 @@ export default function App() {
             </div>
           )}
         </div>
+        <SidebarFooter />
       </aside>
       <main className="content">
         {error && (
@@ -190,6 +202,7 @@ export default function App() {
         {view === "destination" && <DestinationView />}
         {view === "settings" && <SettingsView />}
       </main>
+      <UpdateModal />
       <div className="indicator-stack">
         <UploadIndicator onOpenDestination={() => setView("destination")} />
         <JobIndicator onOpenEditor={() => setView("editor")} />
@@ -280,6 +293,26 @@ function UploadIndicator({ onOpenDestination }: { onOpenDestination: () => void 
       )}
       {flash?.kind === "failed" && flash.error && (
         <div className="job-title err" title={flash.error}>{flash.error}</div>
+      )}
+    </div>
+  );
+}
+
+/** Version + update state pinned to the sidebar bottom. */
+function SidebarFooter() {
+  const u = useUpdate();
+  const hasUpdate = u.check?.status === "update";
+  return (
+    <div className="side-footer">
+      {hasUpdate ? (
+        <button className="side-update" onClick={openUpdateModal}>
+          <span className="update-dot" aria-hidden="true" />
+          Update to v{u.check?.latestVersion} available
+        </button>
+      ) : (
+        <span className="side-version">
+          {u.version ? `instant-yt v${u.version}` : "instant-yt"}
+        </span>
       )}
     </div>
   );

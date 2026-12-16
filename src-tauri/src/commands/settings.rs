@@ -27,6 +27,11 @@ pub fn get_settings(db: State<'_, Db>) -> Result<Settings, String> {
             .and_then(|v| v.parse::<i64>().ok())
             .map(|v| v.clamp(0, 30))
             .unwrap_or(d.bulk_delay_secs),
+        auto_update_check: get_setting(&conn, "auto_update_check")
+            .map(|v| v != "0")
+            .unwrap_or(d.auto_update_check),
+        skipped_update_version: get_setting(&conn, "skipped_update_version")
+            .unwrap_or_default(),
         oauth_client_id: get_setting(&conn, "oauth_client_id").unwrap_or_default(),
         oauth_client_secret: get_setting(&conn, "oauth_client_secret").unwrap_or_default(),
     })
@@ -46,6 +51,8 @@ pub fn save_settings(db: State<'_, Db>, settings: Settings) -> Result<Settings, 
     };
     set_setting(&conn, "cookies_browser", cookies)?;
     set_setting(&conn, "bulk_delay_secs", &settings.bulk_delay_secs.clamp(0, 30).to_string())?;
+    set_setting(&conn, "auto_update_check", if settings.auto_update_check { "1" } else { "0" })?;
+    set_setting(&conn, "skipped_update_version", settings.skipped_update_version.trim())?;
     set_setting(&conn, "oauth_client_id", settings.oauth_client_id.trim())?;
     set_setting(&conn, "oauth_client_secret", settings.oauth_client_secret.trim())?;
     drop(conn);

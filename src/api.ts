@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  BulkEnqueueItem, BulkEnqueueResult, Channel, Destination, Draft, DraftMediaInfo, QueueItem, QueueStats, Settings, Video, VideoEditSettings,
+  BulkEnqueueItem, BulkEnqueueResult, Channel, Destination, Draft, DraftMediaInfo, QueueItem, QueueStats, Settings, UpdateCheck, Video, VideoEditSettings,
 } from "./types";
 
 /**
@@ -72,4 +72,13 @@ export const api = {
   getSettings: () => call<Settings>("get_settings"),
   saveSettings: (settings: Settings) => call<Settings>("save_settings", { settings }),
   updateYtDlp: () => call<string>("update_yt_dlp"),
+  appVersion: () => call<string>("app_version"),
+  checkForUpdate: () => call<UpdateCheck>("check_for_update"),
+  downloadAndInstallUpdate: (check: UpdateCheck) =>
+    call<void>("download_and_install_update", {
+      assetUrl: check.assetUrl,
+      assetName: check.assetName,
+      assetSize: check.assetSize,
+      assetDigest: check.assetDigest,
+    }),
 };

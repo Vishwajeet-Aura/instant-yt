@@ -5,5 +5,6 @@ pub mod open_url;
 pub mod drafts;
 pub mod queue;
 pub mod settings;
+pub mod update;
 pub mod upload;
 pub mod video_edit;

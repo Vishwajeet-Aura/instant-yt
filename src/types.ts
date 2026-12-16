@@ -187,6 +187,10 @@ export interface Settings {
   cookiesBrowser: "none" | "chrome" | "edge" | "firefox";
   /** Pause between bulk downloads, seconds (jittered ±25% in the UI). */
   bulkDelaySecs: number;
+  /** Check GitHub Releases for a newer version on startup. */
+  autoUpdateCheck: boolean;
+  /** Version skipped via the update dialog ("" = none). */
+  skippedUpdateVersion: string;
   oauthClientId: string;
   oauthClientSecret: string;
 }
@@ -213,4 +217,26 @@ export interface DownloadProgress {
   eta: string | null;
   status: "downloading" | "remuxing" | "done" | "failed";
   error?: string;
+}
+
+export interface UpdateCheck {
+  currentVersion: string;
+  status: "update" | "current" | "no-release" | "no-installer";
+  latestVersion: string | null;
+  releaseName: string | null;
+  notes: string | null;
+  releaseUrl: string | null;
+  publishedAt: string | null;
+  assetName: string | null;
+  assetUrl: string | null;
+  assetSize: number | null;
+  assetDigest: string | null;
+  message: string;
+}
+
+export interface UpdateProgress {
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  status: "downloading" | "verifying" | "installing";
 }

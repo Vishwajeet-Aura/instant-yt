@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { checkSidecar, resolveTarget, root, sidecarItems } from "./sidecars.mjs";
+import { readVersions } from "./version.mjs";
 
 export const ICON_FILES = ["32x32.png", "128x128.png", "128x128@2x.png", "icon.icns", "icon.ico"];
 export const STAMP_PATH = path.join(root, "node_modules", ".instant-yt-setup.json");
@@ -86,7 +87,20 @@ export function depsHash() {
   for (const name of ["package.json", "package-lock.json"]) {
     const file = path.join(root, name);
     hash.update(name);
-    hash.update(existsSync(file) ? readFileSync(file) : "<missing>");
+    if (!existsSync(file)) { hash.update("<missing>"); continue; }
+    if (name === "package.json") {
+      // Version bumps must not force an npm install: hash deps-relevant
+      // fields only.
+      try {
+        const pkg = JSON.parse(readFileSync(file, "utf8"));
+        hash.update(JSON.stringify({
+          dependencies: pkg.dependencies ?? {},
+          devDependencies: pkg.devDependencies ?? {},
+        }));
+        continue;
+      } catch { /* fall through to raw hash */ }
+    }
+    hash.update(readFileSync(file));
   }
   return hash.digest("hex");
 }
@@ -147,9 +161,26 @@ export function checkCargoLock() {
   };
 }
 
+/** package.json, tauri.conf.json and Cargo.toml must agree on version. */
+export function checkVersions() {
+  const versions = readVersions();
+  const values = Object.values(versions);
+  const agree = values.every((v) => v && v === values[0]);
+  return {
+    id: "versions",
+    label: "App version consistency",
+    ok: agree,
+    detail: agree
+      ? `v${values[0]} in package.json, tauri.conf.json, Cargo.toml`
+      : Object.entries(versions).map(([f, v]) => `${f}=${v ?? "?"}`).join(", "),
+    fix: "Run `node scripts/release.mjs <x.y.z>` to set one version everywhere.",
+  };
+}
+
 export function runAllChecks() {
   return [
     checkNode(),
+    checkVersions(),
     checkRust(),
     ...checkSidecars(),
     checkIcons(),

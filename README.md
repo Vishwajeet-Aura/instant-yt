@@ -42,7 +42,7 @@ parallel fragment downloads, local range-server preview.
 - Trim editor (stream-copy first, frame-accurate re-encode with GPU)
 - Tray mode + autostart so the queue runs while the window is closed
 - Bulk draft editing, description templates, publishAt scheduling
-- Code-signed installers, auto-updater
+- Code-signed installers
 
 ## Development setup
 
@@ -94,9 +94,30 @@ That is the whole update path for a local checkout: pull the new
 code, install only what the update actually changed, repair anything
 broken, leave everything working untouched. Something looks off?
 `npm run doctor` first — it names the broken piece and its fix
-without changing anything. (A built-in auto-updater via the Tauri
-updater plugin is on the roadmap for installed copies; the setup
-script covers source checkouts.)
+without changing anything. Installed copies update themselves (below);
+the setup script covers source checkouts.
+
+### Auto-updates (installed copies)
+
+On startup the app asks GitHub for the latest release of
+`Vishwajeet-Aura/instant-yt` (toggle: Settings → Updates; manual
+"Check for updates" there too). When a newer release has a
+`*setup*.exe` asset, it shows the release notes and offers
+**Download & install**: the installer downloads with progress, is
+verified against the asset size and GitHub's SHA-256 digest when one
+is provided, then runs silently (`/S /UPDATE /R`) while the app
+closes and reopens on the new version. Data in app-data is untouched.
+Startup checks are quiet when offline, rate-limited, or no release
+exists yet; "Skip this version" silences one release.
+
+Why not `tauri-plugin-updater`? It requires minisign signing keys
+kept forever plus a signed `latest.json` on every release. The
+GitHub-release route needs no key custody and reuses the same NSIS
+installer users can download by hand. Tradeoff: integrity rests on
+HTTPS + GitHub's asset digest rather than a detached signature, and
+the installer is unsigned, so SmartScreen may still warn on a manual
+first install. If signing keys ever become worth it, the plugin can
+replace this flow without changing the release process below.
 
 App icons live under `src-tauri/icons/`. If a clone is missing them,
 `npm run ensure-icons` regenerates the full set from the source icon
@@ -115,11 +136,10 @@ minutes; later builds are incremental. After the first successful
 build, commit the generated `src-tauri/Cargo.lock` so dependency
 versions are pinned for everyone.
 
-Release installer: `npm run tauri build` (NSIS + MSI on Windows).
-Note the in-app "Update yt-dlp" button runs `yt-dlp -U`, which needs
-write access to the sidecar — fine in dev, may fail from an installed
-copy under Program Files; re-running `fetch-sidecars` after deleting
-the old binary is the fallback.
+Release installer: `npm run build:installer` (NSIS, per-user — no
+admin prompt, installs under `%LOCALAPPDATA%`). The per-user install
+also keeps the in-app "Update yt-dlp" button (`yt-dlp -U`) working,
+since the install folder stays writable.
 
 Frontend-only check (no Rust needed): `npm run build`.
 
@@ -185,3 +205,17 @@ your connected destination.
 
 `npm run build:portable` builds just `src-tauri/target/release/instant-yt.exe`
 (no installer; sidecars must sit beside it).
+
+## Releasing a new version
+
+```bash
+node scripts/release.mjs patch --notes "what changed; more changes" --build
+```
+
+This bumps the version in `package.json`, `src-tauri/tauri.conf.json`
+and `src-tauri/Cargo.toml` together, seeds a `CHANGELOG.md` entry,
+builds the installer, and prints the exact commit/tag/push and
+`gh release create` steps (it never publishes by itself). The release
+must have the `instant-yt_<version>_x64-setup.exe` asset attached —
+that is what the in-app updater downloads. `npm run doctor` fails if
+the three version files ever disagree.

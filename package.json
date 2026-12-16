@@ -1,7 +1,7 @@
 {
   "name": "instant-yt",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,7 +13,8 @@
     "doctor": "node scripts/doctor.mjs",
     "setup": "node scripts/setup.mjs",
     "build:installer": "node scripts/ensure-icons.mjs && node scripts/fetch-sidecars.mjs && tauri build",
-    "build:portable": "node scripts/ensure-icons.mjs && node scripts/fetch-sidecars.mjs && tauri build --no-bundle"
+    "build:portable": "node scripts/ensure-icons.mjs && node scripts/fetch-sidecars.mjs && tauri build --no-bundle",
+    "release": "node scripts/release.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

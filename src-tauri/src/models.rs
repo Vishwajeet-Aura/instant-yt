@@ -147,6 +147,10 @@ pub struct Settings {
     /// Pause between videos in a bulk download (seconds, jittered in
     /// the UI) so a batch doesn't look like a bot to YouTube.
     pub bulk_delay_secs: i64,
+    /// Check GitHub Releases for a newer version on startup.
+    pub auto_update_check: bool,
+    /// Version the user chose to skip ("" = none); manual checks ignore it.
+    pub skipped_update_version: String,
     pub oauth_client_id: String,
     pub oauth_client_secret: String,
 }
@@ -161,6 +165,8 @@ impl Default for Settings {
             comment_scope_granted: false,
             cookies_browser: "none".into(),
             bulk_delay_secs: 3,
+            auto_update_check: true,
+            skipped_update_version: String::new(),
             oauth_client_id: String::new(),
             oauth_client_secret: String::new(),
         }
