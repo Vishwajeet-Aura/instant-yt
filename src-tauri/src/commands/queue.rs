@@ -362,7 +362,7 @@ pub fn comment_error_message(status: u16, body: &str) -> String {
 /// user to pin it in Studio. Scheduled (publishAt) videos get the
 /// comment while private; it becomes visible when they publish.
 async fn post_auto_comment(db: &Db, queue_id: i64, yt_video_id: &str) {
-    let prepared: Option<String> = {
+    let prepared: Option<(String, Option<i64>)> = {
         let conn = match db.0.lock() { Ok(c) => c, Err(_) => return };
         let enabled = crate::db::get_setting(&conn, "auto_comment_enabled")
             .map(|v| v != "0")
