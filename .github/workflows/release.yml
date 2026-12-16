@@ -1,0 +1,125 @@
+name: Release
+
+# Builds the Windows NSIS installer and publishes it as a GitHub
+# release — the asset the in-app updater downloads. Publishing a
+# release is just pushing a version tag (or running this workflow
+# by hand with a tag); no local build or manual upload.
+#
+# The tag must match the version in package.json / tauri.conf.json
+# (bump first with `node scripts/release.mjs patch --notes "..."`),
+# and CHANGELOG.md must have an entry for it — that entry becomes
+# the release notes. Both are checked before anything builds.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v0.2.1 (must match package.json version)"
+        required: true
+        type: string
+
+# Creating the release + uploading the installer needs write access
+# to repo contents; nothing else.
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      # Tag push: checks out the tagged commit. Manual run: checks
+      # out the branch head and the release step creates the tag.
+      - uses: actions/checkout@v7
+
+      - name: Validate tag, versions, and changelog entry
+        id: validate
+        shell: pwsh
+        run: |
+          $tag = $env:TAG.Trim()
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Tag '$tag' is not a version tag like v0.2.1."
+          }
+          $version = $tag.Substring(1)
+
+          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($pkg -ne $version -or $tauri -ne $version) {
+            throw "Tag $tag does not match package.json ($pkg) / tauri.conf.json ($tauri). Bump with scripts/release.mjs, commit, then tag."
+          }
+
+          # Release notes = this version's CHANGELOG section, up to
+          # the next version heading.
+          $changelog = Get-Content CHANGELOG.md -Raw
+          $pattern = "(?ms)^## v$([regex]::Escape($version))\b[^\n]*\n(.*?)(?=^## v|\z)"
+          $match = [regex]::Match($changelog, $pattern)
+          if (-not $match.Success -or -not $match.Groups[1].Value.Trim()) {
+            throw "CHANGELOG.md has no entry for v$version — add one before releasing."
+          }
+          $notes = $match.Groups[1].Value.Trim()
+          if ($notes -match 'TODO') {
+            throw "CHANGELOG.md entry for v$version still contains a TODO."
+          }
+          Set-Content -Path release-notes.md -Value $notes -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Releasing v$version with notes:`n$notes"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # Sidecars (yt-dlp, ffmpeg, ffprobe, deno, gallery-dl) + icons.
+      # --no-pull: CI already checked out the exact commit to release;
+      # setup must not git-pull over it.
+      - name: Fetch sidecars and icons
+        run: npm run setup -- --no-pull
+
+      # ensure-icons + fetch-sidecars (incremental, already done
+      # above) + tauri build -> NSIS installer.
+      - name: Build installer
+        run: npm run build:installer
+
+      - name: Verify installer exists
+        shell: pwsh
+        run: |
+          $installer = "src-tauri/target/release/bundle/nsis/instant-yt_${env:VERSION}_x64-setup.exe"
+          if (-not (Test-Path $installer)) {
+            Get-ChildItem -Recurse src-tauri/target/release/bundle -ErrorAction SilentlyContinue |
+              ForEach-Object { Write-Host $_.FullName }
+            throw "Installer not found at $installer"
+          }
+          $size = [math]::Round((Get-Item $installer).Length / 1MB, 1)
+          Write-Host "Installer: $installer ($size MB)"
+          "INSTALLER=$installer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # Creates the release (and the tag, on manual runs) with the
+      # setup.exe attached — the asset the in-app updater looks for.
+      # Re-running for the same tag updates the release in place.
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.validate.outputs.tag }}
+          name: instant-yt ${{ steps.validate.outputs.tag }}
+          body_path: release-notes.md
+          files: ${{ env.INSTALLER }}
+          fail_on_unmatched_files: true
