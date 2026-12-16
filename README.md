@@ -224,14 +224,47 @@ your connected destination.
 
 ## Releasing a new version
 
+Releases are built and published by GitHub Actions
+(`.github/workflows/release.yml`): a Windows runner checks the tag
+against the version files, extracts that version's `CHANGELOG.md`
+entry as the release notes, runs `npm ci`, `npm run setup -- --no-pull`
+(sidecars + icons) and `npm run build:installer`, then creates the
+GitHub release with `instant-yt_<version>_x64-setup.exe` attached —
+the asset the in-app updater downloads. No local build, no manual
+upload.
+
+### One-time setup (workflow file)
+
+The workflow file has to be added to GitHub by hand once (the
+automation that pushes code here cannot push `.github/workflows/*`):
+
+1. Open https://github.com/Vishwajeet-Aura/instant-yt → **Add file →
+   Create new file**.
+2. Name it `.github/workflows/release.yml` and paste the contents of
+   that file from a local checkout.
+3. **Commit changes** to `main`, then `git pull` locally.
+
+### Per release
+
 ```bash
-node scripts/release.mjs patch --notes "what changed; more changes" --build
+node scripts/release.mjs patch --notes "what changed; more changes"
+git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml CHANGELOG.md
+git commit -m "Release vX.Y.Z"
+git push origin main
+git tag vX.Y.Z
+git push origin vX.Y.Z        # ← this publishes the release
 ```
 
-This bumps the version in `package.json`, `src-tauri/tauri.conf.json`
-and `src-tauri/Cargo.toml` together, seeds a `CHANGELOG.md` entry,
-builds the installer, and prints the exact commit/tag/push and
-`gh release create` steps (it never publishes by itself). The release
-must have the `instant-yt_<version>_x64-setup.exe` asset attached —
-that is what the in-app updater downloads. `npm run doctor` fails if
-the three version files ever disagree.
+`scripts/release.mjs` bumps the version in `package.json`,
+`src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` together and
+seeds the `CHANGELOG.md` entry (edit it before tagging if it still
+has the TODO — the workflow refuses to release with one). Pushing
+the tag starts the Release workflow; watch it under the repo's
+**Actions** tab. Alternatively skip the local tag: **Actions →
+Release → Run workflow** and enter the tag — the workflow builds
+`main` and creates the tag itself. Either way the tag must match
+the version files, or the workflow fails before building.
+`npm run doctor` fails if the three version files ever disagree.
+
+Installed copies on older versions offer the new release on next
+startup (Settings → Updates to check immediately).

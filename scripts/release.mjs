@@ -99,24 +99,21 @@ if (flags.has("--build") && !flags.has("--dry-run")) {
   }
 }
 
-const gh = spawnSync("gh", ["--version"], {
-  encoding: "utf8", shell: process.platform === "win32",
-});
 console.log(`
 Publish steps (run by hand, in order):
-  1. Edit CHANGELOG.md's v${next} entry if it still has the TODO.
+  1. Edit CHANGELOG.md's v${next} entry if it still has the TODO
+     (the Release workflow uses it as the release notes and refuses
+     to publish while a TODO remains).
   2. git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml CHANGELOG.md
      git commit -m "Release v${next}"
-     git tag v${next}
-  3. Push (owner's go-ahead first):  git push origin main --tags
-  4. ${flags.has("--build") ? "Installer already built above." : "Build the installer:  npm run build:installer"}
-  5. Create the GitHub release with the setup.exe attached — the in-app
-     updater reads the latest release and needs that *setup*.exe asset:
-${gh.status === 0
-    ? `       gh release create v${next} "${installer}" --repo ${REPO} --title "instant-yt v${next}" ${notes ? `--notes "${notes.split(";").map((n) => `- ${n.trim()}`).join("\n")}"` : "--notes-file CHANGELOG.md  (trim to just the new entry first)"}`
-    : `       gh CLI not found. Use the web UI instead:
-       https://github.com/${REPO}/releases/new?tag=v${next}
-       Title "instant-yt v${next}", paste the CHANGELOG entry as notes,
-       and attach ${installer}`}
-  6. Installed copies on older versions will offer v${next} on next
+  3. Push (owner's go-ahead first):  git push origin main
+  4. Publish — pushing the tag makes GitHub Actions build the
+     installer and create the release with the setup.exe attached
+     (.github/workflows/release.yml):
+       git tag v${next}
+       git push origin v${next}
+     Or skip the local tag: GitHub → Actions → Release →
+     Run workflow, enter v${next}.
+     Watch progress: https://github.com/${REPO}/actions
+  5. Installed copies on older versions will offer v${next} on next
      startup (Settings → Updates to check immediately).`);
