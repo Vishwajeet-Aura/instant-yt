@@ -192,6 +192,7 @@ async fn run_attempt(
     let ffmpeg = sidecar_path(app, "ffmpeg");
 
     let mut cmd = tokio::process::Command::new(sidecar_path(app, "yt-dlp"));
+    crate::sidecar::hide_window(&mut cmd);
     cmd.args(yt_dlp_runtime_args(app));
     cmd.args(cookie_args(cookies_browser));
     if let Some(client) = player_client_arg(attempt) {

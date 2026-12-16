@@ -640,7 +640,9 @@ pub async fn draft_media_info(
 /// scenes only shrink the box), or None when no significant bars.
 async fn detect_bars(app: &tauri::AppHandle, path: &str, duration_s: f64) -> Option<(i64, i64, i64, i64)> {
     let mid = (duration_s / 2.0).max(0.0);
-    let out = tokio::process::Command::new(sidecar_path(app, "ffmpeg"))
+    let mut cmd = tokio::process::Command::new(sidecar_path(app, "ffmpeg"));
+    crate::sidecar::hide_window(&mut cmd);
+    let out = cmd
         .args([
             "-ss", &format!("{mid:.2}"), "-i", path,
             "-vf", "cropdetect=limit=24:round=2:reset=0",
@@ -769,7 +771,9 @@ pub async fn ensure_shorts_format(
     ]);
 
     emit(app, draft_id, 0.0, "rendering", None);
-    let mut child = tokio::process::Command::new(sidecar_path(app, "ffmpeg"))
+    let mut cmd = tokio::process::Command::new(sidecar_path(app, "ffmpeg"));
+    crate::sidecar::hide_window(&mut cmd);
+    let mut child = cmd
         .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -962,7 +966,9 @@ pub async fn apply_video_edit(
     ]);
 
     emit(&app, draft_id, 0.0, "rendering", None);
-    let mut child = tokio::process::Command::new(sidecar_path(&app, "ffmpeg"))
+    let mut cmd = tokio::process::Command::new(sidecar_path(&app, "ffmpeg"));
+    crate::sidecar::hide_window(&mut cmd);
+    let mut child = cmd
         .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

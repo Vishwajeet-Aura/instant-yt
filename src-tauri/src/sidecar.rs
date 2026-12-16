@@ -61,12 +61,27 @@ pub fn cookie_args(browser: &str) -> Vec<String> {
     }
 }
 
+/// Hide the console window Windows would otherwise flash for every
+/// sidecar spawn (ffmpeg/ffprobe/yt-dlp are console apps; the GUI app
+/// has no console of its own in release builds).
+pub fn hide_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
 pub async fn run_capture(
     app: &tauri::AppHandle,
     name: &str,
     args: &[&str],
 ) -> Result<String, String> {
     let mut cmd = Command::new(sidecar_path(app, name));
+    hide_window(&mut cmd);
     if name == "yt-dlp" {
         cmd.args(yt_dlp_runtime_args(app));
     }
