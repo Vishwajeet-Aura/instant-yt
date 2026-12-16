@@ -970,3 +970,16 @@ tr.reorder-drop-after td { box-shadow: inset 0 -2px 0 0 var(--accent); }
     transition-duration: 0.01ms !important;
   }
 }
+
+.platform-badge {
+  display: inline-flex; align-items: center; gap: 4px; vertical-align: 1px;
+  margin-left: 7px; padding: 1px 7px 1px 5px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 650; letter-spacing: 0.02em;
+  color: var(--accent); background: var(--accent-dim);
+  border: 1px solid rgba(163, 230, 53, 0.4);
+}
+.ig-preview { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.ig-preview img {
+  max-height: min(56vh, 520px); max-width: 100%; border-radius: var(--radius-s);
+  border: 1px solid var(--line); object-fit: contain; background: var(--panel-2);
+}

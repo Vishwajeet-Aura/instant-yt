@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.1 — 2026-12-16
+
+- Multiple destination channels, local file import, Instagram fetch
+
 ## v0.2.0 — 2026-12-16
 
 - Auto-updater: the app checks GitHub Releases on startup (toggle in

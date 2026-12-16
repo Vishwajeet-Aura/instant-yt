@@ -1,14 +1,14 @@
 import logoB64 from "./logo.b64.txt?raw";
 import { useEffect, useState, type ReactElement } from "react";
 import { api } from "./api";
-import type { Channel } from "./types";
+import type { Channel, IgIngestProgress } from "./types";
 import Library from "./views/Library";
 import Editor from "./views/Editor";
 import DestinationView from "./views/Destination";
 import SettingsView from "./views/Settings";
 import UpdateModal from "./components/UpdateModal";
 import {
-  IconAlert, IconCheck, IconChevron, IconEditor, IconGrip, IconLibrary, IconLink,
+  IconAlert, IconCheck, IconChevron, IconEditor, IconGrip, IconInstagram, IconLibrary, IconLink,
   IconPlay, IconPlus, IconSettings, IconTrash, IconUpload, IconX,
 } from "./icons";
 import { jobClear, useJob } from "./state/job";
@@ -20,6 +20,7 @@ import {
   initUpdateListener, loadVersion, openUpdateModal, startupUpdateCheck, useUpdate,
 } from "./state/update";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { listen } from "@tauri-apps/api/event";
 import { importLocalPaths, isVideoPath } from "./state/importLocal";
 
 type View = "library" | "editor" | "destination" | "settings";
@@ -52,6 +53,13 @@ export default function App() {
   }
 
   useEffect(() => { void reloadChannels(); }, []);
+  useEffect(() => {
+    const un = listen<IgIngestProgress>("ig-ingest-progress", (ev) => {
+      if (ev.payload.status !== "running") void reloadChannels();
+    });
+    return () => { void un.then((f) => f()); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => { initUploadListener(); }, []);
   useEffect(() => {
     initUpdateListener();
@@ -170,7 +178,7 @@ export default function App() {
           <div className="input-wrap">
             <IconLink size={16} />
             <input
-              placeholder="Paste channel link or @handle"
+              placeholder="YouTube link/@handle or Instagram link"
               value={newUrl}
               onChange={(e) => setNewUrl(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && void addChannel()}
@@ -195,9 +203,14 @@ export default function App() {
                 ? <img className="avatar" src={c.avatarUrl} alt="" loading="lazy" decoding="async" draggable={false} />
                 : <span className="avatar avatar-fallback">{c.title.charAt(0).toUpperCase()}</span>}
               <span className="channel-meta">
-                <span className="channel-title">{c.title}</span>
+                <span className="channel-title">
+                  {c.title}
+                  {c.platform === "instagram" && (
+                    <span className="platform-badge"><IconInstagram size={11} /> Instagram</span>
+                  )}
+                </span>
                 <span className="channel-counts">
-                  {c.videoCount.toLocaleString()} videos · {c.shortCount.toLocaleString()} shorts
+                  {c.videoCount.toLocaleString()} videos · {c.shortCount.toLocaleString()} {c.platform === "instagram" ? "reels" : "shorts"}
                 </span>
               </span>
               {c.ytChannelId !== "local" && (
@@ -215,7 +228,7 @@ export default function App() {
           ))}
           {channels.length === 0 && (
             <div className="side-empty">
-              No channels yet.<br />Paste a channel link above to pull in its videos and Shorts.
+              No channels yet.<br />Paste a YouTube or Instagram link above to pull in its videos.
             </div>
           )}
         </div>
@@ -232,6 +245,7 @@ export default function App() {
           <Library
             channelId={activeChannel}
             channelTitle={active?.title ?? null}
+            channelPlatform={active?.platform ?? null}
             onOpenEditor={() => setView("editor")}
           />
         )}

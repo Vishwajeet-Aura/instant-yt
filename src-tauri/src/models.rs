@@ -11,6 +11,20 @@ pub struct Channel {
     pub video_count: i64,
     pub short_count: i64,
     pub added_at: String,
+    /// 'youtube' | 'instagram' | 'local'
+    pub platform: String,
+}
+
+/// Streamed to the UI while an Instagram source fetch runs.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct IgIngestProgress {
+    pub channel_id: i64,
+    /// Videos now in the Library for this channel.
+    pub fetched: i64,
+    /// running | done | cancelled | failed
+    pub status: String,
+    pub error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -34,6 +48,8 @@ pub struct Video {
     /// null until downloaded/probed.
     pub width: Option<i64>,
     pub height: Option<i64>,
+    /// 'youtube' | 'instagram' | 'local'
+    pub platform: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]

@@ -182,3 +182,11 @@ export const IconStar = ({ size = 15, className }: P) => (
     <path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z" />
   </svg>
 );
+
+export const IconInstagram = ({ size = 15, className }: P) => (
+  <svg {...base(size, className)}>
+    <rect x="3.5" y="3.5" width="17" height="17" rx="4.5" />
+    <circle cx="12" cy="12" r="3.8" />
+    <circle cx="17.2" cy="6.8" r="0.6" fill="currentColor" stroke="none" />
+  </svg>
+);

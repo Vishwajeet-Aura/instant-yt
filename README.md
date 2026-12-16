@@ -11,8 +11,8 @@ description, tags, affiliate links, thumbnail upload or frame pick),
 then uploads to your destination channel immediately or on a paced
 schedule.
 
-Built with Tauri 2 + React/TypeScript + Rust + SQLite, using yt-dlp and
-ffmpeg as bundled sidecars. Performance first: full ffmpeg build,
+Built with Tauri 2 + React/TypeScript + Rust + SQLite, using yt-dlp,
+ffmpeg and gallery-dl as bundled sidecars. Performance first: full ffmpeg build,
 parallel fragment downloads, local range-server preview.
 
 > Use instant-yt only for content you own or have the rights to
@@ -31,6 +31,13 @@ parallel fragment downloads, local range-server preview.
   become drafts with the full editor. (MVP)
 
 - Add channels by link or @handle; per-channel tabs; Videos/Shorts filter
+- **Instagram sources (fetch)** — paste an instagram.com profile link
+  (or `ig:@handle`); Reels/feed videos list in the same Library via
+  gallery-dl, latest 200 per tab + Fetch more, paced at gallery-dl's
+  defaults. Needs the Settings browser signed in to Instagram
+  (secondary account recommended — automated fetching is against
+  Instagram's terms and enforcement lands on the cookie account).
+  Download/edit/post flow is identical to YouTube sources.
 - In-app preview (YouTube embed before download, local player after)
 - Multi-select download with progress (yt-dlp, 8 concurrent fragments)
 - Multi-draft editor: title/description/tags/links with YouTube limit
@@ -198,7 +205,7 @@ your project is still restricted.
 
 MIT. Bundled ffmpeg builds are GPL — release installers must include
 the ffmpeg license texts. yt-dlp is public domain (Unlicense); deno
-is MIT.
+is MIT; gallery-dl is GPLv2.
 
 ## Build a Windows installer (.exe)
 

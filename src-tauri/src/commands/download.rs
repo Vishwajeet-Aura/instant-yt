@@ -99,6 +99,10 @@ fn should_retry(detail: &str) -> bool {
         "not available in your country", "blocked it in your country",
         "requested format is not available", "no video formats found",
         "is not a valid url", "unsupported url",
+        // Instagram (yt-dlp single-reel): login/private/checkpoint
+        // never fix themselves by retrying.
+        "login required", "this account is private",
+        "requested content is not available", "checkpoint required",
         "could not copy chrome cookie database",
         "could not copy edge cookie database",
         "failed to decrypt",
@@ -173,30 +177,37 @@ async fn run_attempt(
     app: &tauri::AppHandle,
     video_id: i64,
     yt_id: &str,
+    url: &str,
     quality: &str,
     cookies_browser: &str,
     dir: &std::path::Path,
     attempt: u32,
 ) -> Result<(), AttemptFailure> {
+    let is_instagram = url.contains("instagram.com");
     let out_template = dir.join(format!("{yt_id}.%(ext)s"));
     // Performance-first, but 8 parallel fragments per video back-to-back
     // in a bulk run looks like a bot and earns HTTP 403s; 4 is barely
     // slower on Shorts and much gentler. Retries ease off further.
     let fragments = if attempt >= 2 { "2" } else { "4" };
-    let format = if quality == "best" {
+    // Instagram serves one muxed MP4 per reel (no separate audio
+    // stream to merge); YouTube gets the H.264-first ladder.
+    let format = if is_instagram {
+        "b[ext=mp4]/b"
+    } else if quality == "best" {
         "bv*+ba/b"
     } else {
         "bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[vcodec^=avc1]+ba/b[ext=mp4]/b"
     };
-    let url = format!("https://www.youtube.com/watch?v={yt_id}");
     let ffmpeg = sidecar_path(app, "ffmpeg");
 
     let mut cmd = tokio::process::Command::new(sidecar_path(app, "yt-dlp"));
     crate::sidecar::hide_window(&mut cmd);
     cmd.args(yt_dlp_runtime_args(app));
     cmd.args(cookie_args(cookies_browser));
-    if let Some(client) = player_client_arg(attempt) {
-        cmd.args(["--extractor-args", client]);
+    if !is_instagram {
+        if let Some(client) = player_client_arg(attempt) {
+            cmd.args(["--extractor-args", client]);
+        }
     }
     let mut child = cmd
         .args([
@@ -217,7 +228,7 @@ async fn run_attempt(
             "download:PROGRESS %(progress._percent_str)s %(progress._speed_str)s %(progress._eta_str)s",
             "--no-warnings", "--newline",
             "-o", out_template.to_string_lossy().as_ref(),
-            &url,
+            url,
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -301,13 +312,23 @@ pub async fn download_video(
     }
     let _guard = InFlightGuard(video_id);
 
-    let (yt_id, quality, cookies_browser): (String, String, String) = {
+    let (yt_id, url, quality, cookies_browser): (String, String, String, String) = {
         let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
-        let yt_id: String = conn
-            .query_row("SELECT yt_video_id FROM videos WHERE id=?1", [video_id], |r| {
-                r.get(0)
-            })
+        let (raw_id, platform, source_url): (String, String, String) = conn
+            .query_row(
+                "SELECT yt_video_id, platform, source_url FROM videos WHERE id=?1",
+                [video_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .map_err(|e| e.to_string())?;
+        // Instagram ids are stored 'ig:<shortcode>'; ':' is illegal in
+        // Windows filenames, so the on-disk stem uses '-'.
+        let yt_id = raw_id.replace(':', "-");
+        let url = if platform == "instagram" {
+            source_url
+        } else {
+            format!("https://www.youtube.com/watch?v={raw_id}")
+        };
         let quality = crate::db::get_setting(&conn, "download_quality")
             .unwrap_or_else(|| "h264".into());
         let cookies = crate::db::get_setting(&conn, "cookies_browser")
@@ -317,7 +338,7 @@ pub async fn download_video(
             [video_id],
         )
         .map_err(|e| e.to_string())?;
-        (yt_id, quality, cookies)
+        (yt_id, url, quality, cookies)
     };
 
     let dir = media_dir(&app)?;
@@ -358,7 +379,7 @@ pub async fn download_video(
                 // from the old client must not be resumed into.
                 cleanup_temps(&dir, &yt_id, true);
             }
-            match run_attempt(&app, video_id, &yt_id, &quality, &cookies_browser, &dir, attempt).await {
+            match run_attempt(&app, video_id, &yt_id, &url, &quality, &cookies_browser, &dir, attempt).await {
                 Ok(()) => {
                     last = None;
                     break;

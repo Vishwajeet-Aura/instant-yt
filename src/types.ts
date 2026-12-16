@@ -1,4 +1,5 @@
 export type VideoKind = "video" | "short";
+export type Platform = "youtube" | "instagram" | "local";
 export type VideoState =
   | "listed" | "selected" | "downloading" | "downloaded"
   | "drafted" | "queued" | "uploaded" | "failed";
@@ -12,6 +13,7 @@ export interface Channel {
   videoCount: number;
   shortCount: number;
   addedAt: string;
+  platform: Platform;
 }
 
 export interface Video {
@@ -32,6 +34,7 @@ export interface Video {
   /** Display dims of downloaded file (rotation applied); null until probed. */
   width: number | null;
   height: number | null;
+  platform: Platform;
 }
 
 export interface Draft {
@@ -222,6 +225,13 @@ export interface UploadProgress {
   destinationId: number | null;
   destinationTitle: string | null;
   error?: string | null;
+}
+
+export interface IgIngestProgress {
+  channelId: number;
+  fetched: number;
+  status: "running" | "done" | "cancelled" | "failed";
+  error: string | null;
 }
 
 export interface DownloadProgress {

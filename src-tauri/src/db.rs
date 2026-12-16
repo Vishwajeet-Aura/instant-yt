@@ -208,6 +208,49 @@ fn migrate(conn: &Connection) -> Result<(), String> {
            AND EXISTS (SELECT 1 FROM destinations WHERE is_default=1)",
     )
     .map_err(|e| e.to_string())?;
+    // --- Instagram sources -----------------------------------------
+    // platform generalizes channels/videos ('youtube' default so
+    // existing rows are untouched, 'instagram', 'local'). Instagram
+    // ids are stored prefixed ('ig:<username>' / 'ig:<shortcode>') in
+    // the existing unique columns, so no table rebuild is needed and
+    // an Instagram handle can never collide with a YouTube id or the
+    // 'local' pseudo-channel. fetch_count = posts scanned per tab,
+    // the cursor fetch-more continues from.
+    if !table_columns(conn, "channels")?.iter().any(|c| c == "platform") {
+        conn.execute_batch(
+            "ALTER TABLE channels ADD COLUMN platform TEXT NOT NULL DEFAULT 'youtube'",
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            "UPDATE channels SET platform='local' WHERE yt_channel_id='local'",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if !table_columns(conn, "channels")?.iter().any(|c| c == "fetch_count") {
+        conn.execute_batch(
+            "ALTER TABLE channels ADD COLUMN fetch_count INTEGER NOT NULL DEFAULT 0",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if !table_columns(conn, "videos")?.iter().any(|c| c == "platform") {
+        conn.execute_batch(
+            "ALTER TABLE videos ADD COLUMN platform TEXT NOT NULL DEFAULT 'youtube'",
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            "UPDATE videos SET platform=(
+               SELECT platform FROM channels WHERE channels.id=videos.channel_id)
+             WHERE EXISTS (SELECT 1 FROM channels WHERE channels.id=videos.channel_id)",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    conn.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS channels_platform_id
+           ON channels(platform, yt_channel_id);
+         CREATE UNIQUE INDEX IF NOT EXISTS videos_platform_id
+           ON videos(platform, yt_video_id)",
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 

@@ -28,11 +28,12 @@ fn normalize_channel_url(input: &str) -> String {
     }
 }
 
-fn channel_row(conn: &rusqlite::Connection, id: i64) -> Result<Channel, String> {
+pub fn channel_row(conn: &rusqlite::Connection, id: i64) -> Result<Channel, String> {
     conn.query_row(
         "SELECT c.id, c.yt_channel_id, c.handle, c.title, c.avatar_url, c.added_at,
                 (SELECT COUNT(*) FROM videos v WHERE v.channel_id=c.id AND v.kind='video'),
-                (SELECT COUNT(*) FROM videos v WHERE v.channel_id=c.id AND v.kind='short')
+                (SELECT COUNT(*) FROM videos v WHERE v.channel_id=c.id AND v.kind='short'),
+                c.platform
          FROM channels c WHERE c.id=?1",
         [id],
         |r| {
@@ -45,6 +46,7 @@ fn channel_row(conn: &rusqlite::Connection, id: i64) -> Result<Channel, String> 
                 added_at: r.get(5)?,
                 video_count: r.get(6)?,
                 short_count: r.get(7)?,
+                platform: r.get(8)?,
             })
         },
     )
@@ -305,6 +307,9 @@ pub async fn add_channel(
     db: State<'_, Db>,
     url: String,
 ) -> Result<Channel, String> {
+    if let Some(username) = crate::commands::instagram::parse_instagram_input(&url) {
+        return crate::commands::instagram::add_instagram_channel(app, &db, &username).await;
+    }
     let channel = ingest(&app, &db, &url).await?;
     let _ = backfill_stats(&db, channel.id).await;
     Ok(channel)
@@ -316,13 +321,20 @@ pub async fn refresh_channel(
     db: State<'_, Db>,
     channel_id: i64,
 ) -> Result<Channel, String> {
-    let handle: Option<String> = {
+    let (handle, platform): (Option<String>, String) = {
         let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
-        conn.query_row("SELECT handle FROM channels WHERE id=?1", [channel_id], |r| {
-            r.get(0)
-        })
+        conn.query_row(
+            "SELECT handle, platform FROM channels WHERE id=?1",
+            [channel_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .map_err(|e| e.to_string())?
     };
+    if platform == "instagram" {
+        crate::commands::instagram::refresh_instagram(&app, &db, channel_id)?;
+        let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+        return channel_row(&conn, channel_id);
+    }
     let url = handle.ok_or("channel has no handle stored; re-add it by link")?;
     let channel = ingest(&app, &db, &url).await?;
     let _ = backfill_stats(&db, channel.id).await;
@@ -351,6 +363,9 @@ pub fn reorder_channels(db: State<'_, Db>, ids: Vec<i64>) -> Result<(), String> 
 
 #[tauri::command]
 pub fn remove_channel(db: State<'_, Db>, channel_id: i64) -> Result<(), String> {
+    // Stop a running Instagram fetch first, or its upserts would hit
+    // the deleted channel's foreign key.
+    crate::commands::instagram::cancel_ingest(channel_id);
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
     let is_local: i64 = conn
         .query_row(
@@ -377,7 +392,7 @@ pub fn list_videos(
     let mut stmt = conn
         .prepare(
             "SELECT id, channel_id, yt_video_id, kind, title, duration_s, view_count,
-                    published_at, thumb_url, description, tags_json, state, local_path, source_url, width, height
+                    published_at, thumb_url, description, tags_json, state, local_path, source_url, width, height, platform
              FROM videos
              WHERE channel_id=?1 AND (?2='all' OR kind=?2)
              ORDER BY COALESCE(published_at,'') DESC, id DESC",
@@ -403,10 +418,44 @@ pub fn list_videos(
                 source_url: r.get(13)?,
                 width: r.get(14)?,
                 height: r.get(15)?,
+                platform: r.get(16)?,
             })
         })
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+pub fn video_row(conn: &rusqlite::Connection, id: i64) -> Result<Video, String> {
+    conn.query_row(
+        "SELECT id, channel_id, yt_video_id, kind, title, duration_s, view_count,
+                published_at, thumb_url, description, tags_json, state, local_path,
+                source_url, width, height, platform
+         FROM videos WHERE id=?1",
+        [id],
+        |r| {
+            let tags_json: String = r.get(10)?;
+            Ok(Video {
+                id: r.get(0)?,
+                channel_id: r.get(1)?,
+                yt_video_id: r.get(2)?,
+                kind: r.get(3)?,
+                title: r.get(4)?,
+                duration_s: r.get(5)?,
+                view_count: r.get(6)?,
+                published_at: r.get(7)?,
+                thumb_url: r.get(8)?,
+                description: r.get(9)?,
+                tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+                state: r.get(11)?,
+                local_path: r.get(12)?,
+                source_url: r.get(13)?,
+                width: r.get(14)?,
+                height: r.get(15)?,
+                platform: r.get(16)?,
+            })
+        },
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Flat-playlist mode has no description/tags/date; fetch full metadata
@@ -417,16 +466,31 @@ pub async fn fetch_video_meta(
     db: State<'_, Db>,
     video_id: i64,
 ) -> Result<Video, String> {
-    let (yt_id, channel_id): (String, i64) = {
+    let (yt_id, channel_id, platform, source_url, has_desc): (String, i64, String, String, bool) = {
         let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
         conn.query_row(
-            "SELECT yt_video_id, channel_id FROM videos WHERE id=?1",
+            "SELECT yt_video_id, channel_id, platform, source_url,
+                    description IS NOT NULL AND description<>''
+             FROM videos WHERE id=?1",
             [video_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? != 0)),
         )
         .map_err(|e| e.to_string())?
     };
-    let url = format!("https://www.youtube.com/watch?v={yt_id}");
+    if platform != "youtube" {
+        // Instagram rows arrive with caption/tags from gallery-dl;
+        // local files have nothing to fetch. Only a caption-less IG
+        // row needs a yt-dlp look-up on its reel URL.
+        if platform == "local" || has_desc {
+            let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
+            return video_row(&conn, video_id);
+        }
+    }
+    let url = if platform == "instagram" {
+        source_url
+    } else {
+        format!("https://www.youtube.com/watch?v={yt_id}")
+    };
     let mut args: Vec<String> = cookie_args(&cookies_browser(&db));
     args.extend(["-J".into(), "--no-warnings".into(), url]);
     let out = run_capture(
@@ -451,7 +515,7 @@ pub async fn fetch_video_meta(
     {
         let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
         conn.execute(
-            "UPDATE videos SET description=?1, tags_json=?2, published_at=?3 WHERE id=?4",
+            "UPDATE videos SET description=COALESCE(?1, description), tags_json=?2, published_at=COALESCE(?3, published_at) WHERE id=?4",
             params![
                 description,
                 serde_json::to_string(&tags).unwrap_or_else(|_| "[]".into()),

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
-import type { Destination, DownloadProgress, Video } from "../types";
+import type { Destination, DownloadProgress, IgIngestProgress, Platform, Video } from "../types";
 import { jobDone, jobError, jobProgress, jobStart, useJob } from "../state/job";
 import {
-  IconAlert, IconCheck, IconChevron, IconClock, IconDownload, IconFilm, IconPlay,
+  IconAlert, IconCheck, IconChevron, IconClock, IconDownload, IconExternal, IconFilm, IconPlay,
   IconPlus, IconRefresh, IconSend, IconUpload, IconX, IconZap,
 } from "../icons";
 import { bulkPostCapWarning, bulkResultSummary } from "../state/bulkQueue";
@@ -70,12 +70,17 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export default function Library({
   channelId,
   channelTitle,
+  channelPlatform,
   onOpenEditor,
 }: {
   channelId: number | null;
   channelTitle: string | null;
+  channelPlatform: Platform | null;
   onOpenEditor: () => void;
 }) {
+  const isIg = channelPlatform === "instagram";
+  const shortLabel = isIg ? "Reels" : "Shorts";
+  const shortSingular = isIg ? "Reel" : "Short";
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<Sort>(() => (localStorage.getItem("instant-yt-sort") as Sort) || "newest");
   const [status, setStatus] = useState<StatusFilter>("all");
@@ -89,6 +94,7 @@ export default function Library({
   const [selOpen, setSelOpen] = useState(false);
   const [bulkScheduleOpen, setBulkScheduleOpen] = useState(false);
   const [bulkFailures, setBulkFailures] = useState<BulkFailures | null>(null);
+  const [igIngest, setIgIngest] = useState<IgIngestProgress | null>(null);
   const [bulkDelaySecs, setBulkDelaySecs] = useState(3);
   const [destinations, setDestinations] = useState<Destination[]>([]);
   const [bulkDestIds, setBulkDestIds] = useState<number[]>([]);
@@ -124,6 +130,24 @@ export default function Library({
       if (ev.payload.status === "done") void reload();
     });
     return () => { void un.then((f) => f()); };
+  }, [channelId, filter]);
+
+  // Instagram fetch streams in the background: rows land as they
+  // arrive; reload the grid on each progress tick for this channel.
+  useEffect(() => {
+    const un = listen<IgIngestProgress>("ig-ingest-progress", (ev) => {
+      if (ev.payload.channelId !== channelId) return;
+      if (ev.payload.status === "running") {
+        setIgIngest(ev.payload);
+        void reload();
+      } else {
+        setIgIngest(null);
+        if (ev.payload.status === "failed" && ev.payload.error) setError(ev.payload.error);
+        void reload();
+      }
+    });
+    return () => { void un.then((f) => f()); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [channelId, filter]);
 
   useEffect(() => {
@@ -359,12 +383,12 @@ export default function Library({
         <div>
           <h2>{channelTitle ?? "Library"}</h2>
           <div className="sub">
-            {loading ? "Loading…" : `${visible.length.toLocaleString()} of ${videos.length.toLocaleString()} ${filter === "all" ? "items" : filter === "video" ? "videos" : "Shorts"}`}
+            {loading ? "Loading…" : `${visible.length.toLocaleString()} of ${videos.length.toLocaleString()} ${filter === "all" ? "items" : filter === "video" ? "videos" : shortLabel}`}
           </div>
         </div>
         <span className="spacer" />
         <div className="segmented" role="tablist" aria-label="Filter by type">
-          {([["all", "All"], ["video", "Videos"], ["short", "Shorts"]] as [Filter, string][]).map(([f, label]) => (
+          {([["all", "All"], ["video", "Videos"], ["short", shortLabel]] as [Filter, string][]).map(([f, label]) => (
             <button key={f} role="tab" aria-selected={filter === f}
               className={filter === f ? "active" : ""} onClick={() => setFilter(f)}>
               {label}
@@ -404,10 +428,37 @@ export default function Library({
           title="Import video files from this PC as drafts (or drag them onto the window)">
           <IconPlus size={15} /> Import local
         </button>
-        <button onClick={() => void api.refreshChannel(channelId).then(reload)}>
+        {isIg && (
+          <button
+            onClick={() => void api.fetchMoreChannel(channelId).catch((e) => setError(String(e)))}
+            disabled={igIngest !== null}
+            title="Fetch the next 200 older posts from Instagram (paced, takes a few minutes)"
+          >
+            <IconPlus size={15} /> Fetch more
+          </button>
+        )}
+        <button
+          onClick={() => void api.refreshChannel(channelId).then(reload).catch((e) => setError(String(e)))}
+          disabled={igIngest !== null}
+        >
           <IconRefresh size={15} /> Refresh
         </button>
       </header>
+
+      {igIngest && (
+        <div className="banner" role="status" aria-live="polite">
+          <span className="spinner" />
+          <span>
+            Fetching from Instagram… {igIngest.fetched.toLocaleString()} videos so far.
+            Requests are paced to avoid rate limits, so this takes a few minutes —
+            you can keep working meanwhile.
+          </span>
+          <span className="spacer" />
+          <button className="ghost" onClick={() => void api.cancelIgIngest(channelId)}>
+            Cancel fetch
+          </button>
+        </div>
+      )}
 
       {selected.size > 0 && (
         <div className="selection-dock" ref={selRef}>
@@ -427,7 +478,7 @@ export default function Library({
                       : <span className="sel-thumb sel-thumb-fallback"><IconFilm size={16} /></span>}
                     <span className="sel-title">{v.title}</span>
                     <span className={v.kind === "short" ? "sel-kind short" : "sel-kind"}>
-                      {v.kind === "short" ? "Short" : "Video"}
+                      {v.kind === "short" ? shortSingular : "Video"}
                     </span>
                     <button className="ghost sel-remove" onClick={() => toggle(v.id)}
                       aria-label={`Remove ${v.title} from selection`} title="Remove from selection">
@@ -541,8 +592,8 @@ export default function Library({
           <h3>Nothing here yet</h3>
           <p>
             {filter === "all"
-              ? "This channel has no videos listed. Try Refresh to re-fetch from YouTube."
-              : `No ${filter === "video" ? "videos" : "Shorts"} on this channel.`}
+              ? `This channel has no videos listed. Try Refresh to re-fetch from ${isIg ? "Instagram" : "YouTube"}.`
+              : `No ${filter === "video" ? "videos" : shortLabel} on this channel.`}
           </p>
         </div>
       ) : (
@@ -561,7 +612,7 @@ export default function Library({
                     : <span className="thumb-fallback"><IconFilm size={34} /></span>}
                   <span className="play-veil"><span className="play-disc"><IconPlay size={20} /></span></span>
                   {v.kind === "short"
-                    ? <span className="badge short"><IconZap size={11} /> Short</span>
+                    ? <span className="badge short"><IconZap size={11} /> {shortSingular}</span>
                     : fmtDuration(v.durationS) && <span className="badge">{fmtDuration(v.durationS)}</span>}
                 </button>
                 <span className="card-check">
@@ -613,6 +664,16 @@ export default function Library({
               <div className="preview-player">
                 {preview.localPath ? (
                   <LocalPlayer videoId={preview.id} short={preview.kind === "short"} />
+                ) : preview.platform === "instagram" ? (
+                  <div className="ig-preview">
+                    {preview.thumbUrl && (
+                      <img src={preview.thumbUrl} alt="" loading="lazy" decoding="async" />
+                    )}
+                    <button onClick={() => void api.openUrl(preview.sourceUrl)}>
+                      <IconExternal size={15} /> Watch on Instagram
+                    </button>
+                    <span className="muted">Download it to preview and edit here.</span>
+                  </div>
                 ) : (
                   <iframe
                     className={preview.kind === "short" ? "short" : undefined}
@@ -628,7 +689,7 @@ export default function Library({
             <div className="modal-foot">
               <span className="muted">
                 {[fmtViews(preview.viewCount), fmtDate(preview.publishedAt),
-                  preview.kind === "short" ? "Short" : fmtDuration(preview.durationS)]
+                  preview.kind === "short" ? shortSingular : fmtDuration(preview.durationS)]
                   .filter(Boolean).join(" · ")}
               </span>
               <span className="spacer" />

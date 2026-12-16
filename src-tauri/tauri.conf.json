@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "instant-yt",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "identifier": "dev.neuricon.instant-yt",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -41,7 +41,8 @@
       "binaries/yt-dlp",
       "binaries/ffmpeg",
       "binaries/ffprobe",
-      "binaries/deno"
+      "binaries/deno",
+      "binaries/gallery-dl"
     ],
     "icon": [
       "icons/32x32.png",
@@ -56,6 +57,6 @@
     "license": "MIT",
     "licenseFile": "../LICENSE",
     "shortDescription": "Merge selected videos and Shorts from multiple YouTube channels into one destination channel",
-    "longDescription": "instant-yt pulls videos and Shorts from your source YouTube channels, lets you retitle, re-thumbnail and edit them (trim, crop, text overlays), then posts or schedules them to one destination channel via the YouTube Data API \u2014 with bulk scheduling, affiliate-link auto-comments, and YouTube-native publish times."
+    "longDescription": "instant-yt pulls videos and Shorts from your source YouTube channels, lets you retitle, re-thumbnail and edit them (trim, crop, text overlays), then posts or schedules them to one destination channel via the YouTube Data API — with bulk scheduling, affiliate-link auto-comments, and YouTube-native publish times."
   }
 }

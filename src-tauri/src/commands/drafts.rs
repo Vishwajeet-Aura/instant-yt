@@ -91,14 +91,30 @@ pub fn list_drafts(db: State<'_, Db>) -> Result<Vec<Draft>, String> {
 #[tauri::command]
 pub fn create_draft(db: State<'_, Db>, video_id: i64) -> Result<Draft, String> {
     let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
-    let (title, description, tags_json): (String, Option<String>, String) = conn
+    let (title, description, tags_json, platform, source_url, handle): (
+        String, Option<String>, String, String, String, Option<String>,
+    ) = conn
         .query_row(
-            "SELECT title, description, tags_json FROM videos WHERE id=?1",
+            "SELECT v.title, v.description, v.tags_json, v.platform, v.source_url, c.handle
+             FROM videos v JOIN channels c ON c.id=v.channel_id WHERE v.id=?1",
             [video_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .map_err(|e| e.to_string())?;
-    let description = description.unwrap_or_default();
+    let mut description = description.unwrap_or_default();
+    // Instagram drafts carry a source credit (caption alone doesn't
+    // say where it came from once it lands on YouTube).
+    if platform == "instagram" && !description.contains(&source_url) {
+        let credit = match &handle {
+            Some(h) => format!("Source: {h} on Instagram\n{source_url}"),
+            None => format!("Source: {source_url}"),
+        };
+        description = if description.trim().is_empty() {
+            credit
+        } else {
+            format!("{description}\n\n{credit}")
+        };
+    }
     // Affiliate/extra links embedded in the original description are
     // extracted into the links field. They also stay in the description
     // (no content loss); upload skips appending ones already present.

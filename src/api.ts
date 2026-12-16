@@ -26,6 +26,8 @@ export const api = {
   listVideos: (channelId: number, kind: "all" | "video" | "short") =>
     call<Video[]>("list_videos", { channelId, kind }),
   fetchVideoMeta: (videoId: number) => call<Video>("fetch_video_meta", { videoId }),
+  fetchMoreChannel: (channelId: number) => call<void>("fetch_more_channel", { channelId }),
+  cancelIgIngest: (channelId: number) => call<void>("cancel_ig_ingest", { channelId }),
 
   // Download / media
   downloadVideo: (videoId: number) => call<Video>("download_video", { videoId }),
@@ -79,6 +81,7 @@ export const api = {
   getSettings: () => call<Settings>("get_settings"),
   saveSettings: (settings: Settings) => call<Settings>("save_settings", { settings }),
   updateYtDlp: () => call<string>("update_yt_dlp"),
+  updateGalleryDl: () => call<string>("update_gallery_dl"),
   appVersion: () => call<string>("app_version"),
   checkForUpdate: () => call<UpdateCheck>("check_for_update"),
   downloadAndInstallUpdate: (check: UpdateCheck) =>

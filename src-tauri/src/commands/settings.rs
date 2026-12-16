@@ -72,3 +72,9 @@ pub async fn update_yt_dlp(app: tauri::AppHandle) -> Result<String, String> {
     let out = crate::sidecar::run_capture(&app, "yt-dlp", &["-U"]).await?;
     Ok(out.lines().last().unwrap_or("yt-dlp is up to date").to_string())
 }
+
+#[tauri::command]
+pub async fn update_gallery_dl(app: tauri::AppHandle) -> Result<String, String> {
+    let out = crate::sidecar::run_capture(&app, "gallery-dl", &["-U"]).await?;
+    Ok(out.lines().last().unwrap_or("gallery-dl is up to date").to_string())
+}

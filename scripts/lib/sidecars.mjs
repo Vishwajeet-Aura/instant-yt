@@ -1,7 +1,8 @@
 /**
  * Shared sidecar logic for fetch-sidecars / doctor / setup.
  *
- * Sidecars (yt-dlp, ffmpeg, ffprobe, deno) live in src-tauri/binaries/
+ * Sidecars (yt-dlp, ffmpeg, ffprobe, deno, gallery-dl) live in
+ * src-tauri/binaries/
  * with the target-triple suffix Tauri expects and are never committed.
  * Performance-first: full ffmpeg build, standalone yt-dlp, deno JS
  * runtime (yt-dlp needs one for YouTube).
@@ -35,6 +36,12 @@ export const binariesDir = path.join(root, "src-tauri", "binaries");
 
 const FFMPEG_WIN =
   "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip";
+// gallery-dl (Instagram source fetch) moved GitHub -> Codeberg and
+// Codeberg has no "latest" download redirect, so the version is
+// pinned here; `gallery-dl -U` self-updates the installed copy.
+const GALLERY_DL_VERSION = "v1.32.22";
+const GALLERY_DL_WIN = `https://codeberg.org/mikf/gallery-dl/releases/download/${GALLERY_DL_VERSION}/gallery-dl.exe`;
+const GALLERY_DL_LINUX = `https://codeberg.org/mikf/gallery-dl/releases/download/${GALLERY_DL_VERSION}/gallery-dl.bin`;
 const FFMPEG_LINUX =
   "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz";
 
@@ -47,12 +54,14 @@ const DOWNLOADS = {
     // ffmpeg + ffprobe share one archive download (grouped by URL below).
     { name: "ffmpeg", versionArg: "-version", zip: FFMPEG_WIN, inner: "ffmpeg-master-latest-win64-gpl/bin/ffmpeg.exe" },
     { name: "ffprobe", versionArg: "-version", zip: FFMPEG_WIN, inner: "ffmpeg-master-latest-win64-gpl/bin/ffprobe.exe" },
+    { name: "gallery-dl", versionArg: "--version", url: GALLERY_DL_WIN },
   ],
   "x86_64-unknown-linux-gnu": [
     { name: "yt-dlp", versionArg: "--version", url: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux" },
     { name: "deno", versionArg: "--version", zip: "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip", inner: "deno" },
     { name: "ffmpeg", versionArg: "-version", zip: FFMPEG_LINUX, inner: "ffmpeg-master-latest-linux64-gpl/bin/ffmpeg" },
     { name: "ffprobe", versionArg: "-version", zip: FFMPEG_LINUX, inner: "ffmpeg-master-latest-linux64-gpl/bin/ffprobe" },
+    { name: "gallery-dl", versionArg: "--version", url: GALLERY_DL_LINUX },
   ],
   "aarch64-apple-darwin": [
     { name: "yt-dlp", versionArg: "--version", url: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos" },

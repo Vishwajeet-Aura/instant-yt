@@ -42,6 +42,13 @@ export default function SettingsView() {
     finally { setUpdating(false); }
   }
 
+  async function updateGalleryDl() {
+    setUpdating(true);
+    try { setNotice(await api.updateGalleryDl()); setError(null); }
+    catch (e) { setError(String(e)); }
+    finally { setUpdating(false); }
+  }
+
   async function toggleAutoUpdate(value: boolean) {
     if (!settings) return;
     setSettings({ ...settings, autoUpdateCheck: value });
@@ -95,6 +102,14 @@ export default function SettingsView() {
               downloads. Chrome/Edge lock their cookie database while running —
               close the browser fully before downloading, or use Firefox
               (works while open). The browser must be signed in to YouTube.
+            </span>
+            <span className="field-hint">
+              Instagram sources also fetch through these cookies — the browser
+              must be signed in to Instagram too. Use a secondary Instagram
+              account for fetching, never the account you post to: automated
+              fetching is against Instagram's terms, and enforcement (rate
+              limits, checkpoints) lands on the cookie account. Fetching is
+              paced slowly on purpose to keep that risk low.
             </span>
           </label>
           <label className="field">
@@ -208,6 +223,11 @@ export default function SettingsView() {
         <button onClick={() => void updateYtDlp()} disabled={updating}>
           {updating ? <span className="spinner" /> : <IconDownload size={15} />}
           {updating ? "Updating…" : "Update yt-dlp"}
+        </button>
+        <button onClick={() => void updateGalleryDl()} disabled={updating}
+          title="gallery-dl fetches Instagram sources; update it if Instagram fetch breaks">
+          {updating ? <span className="spinner" /> : <IconDownload size={15} />}
+          {updating ? "Updating…" : "Update gallery-dl"}
         </button>
       </div>
     </section>
