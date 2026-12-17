@@ -245,17 +245,118 @@ fn upsert_entries(
     Ok(())
 }
 
+/// yt-dlp errors when a channel simply has no such tab (Shorts-only
+/// channels have no Videos tab and vice versa). That is an empty tab,
+/// not a failure — it must never reach the UI as a raw yt-dlp error.
+fn is_missing_tab_error(err: &str) -> bool {
+    let e = err.to_lowercase();
+    e.contains("does not have a") && e.contains("tab")
+}
+
+/// Turn a raw yt-dlp failure into something a person can act on.
+/// Strips the "yt-dlp failed: ERROR: [youtube:tab] @handle:" prefix
+/// chain and maps the common cases to plain guidance.
+fn friendly_fetch_error(err: &str) -> String {
+    let e = err.to_lowercase();
+    if e.contains("sign in to confirm") || e.contains("not a bot") {
+        return "YouTube is asking for a sign-in check. Pick a browser under \
+                Settings → Use browser cookies (signed in to YouTube there), \
+                then try again."
+            .into();
+    }
+    if e.contains("404") || e.contains("does not exist") || e.contains("unable to find") {
+        return "Couldn't find that YouTube channel — check the link or handle. \
+                For Instagram, paste an instagram.com link or ig:@handle instead."
+            .into();
+    }
+    if e.contains("private") {
+        return "That channel is private, so its videos can't be fetched.".into();
+    }
+    if e.contains("403") || e.contains("forbidden") {
+        return "YouTube refused the fetch (403). Wait a minute and try again; \
+                browser cookies in Settings help if it keeps happening."
+            .into();
+    }
+    // Generic: keep yt-dlp's own words, minus the prefix chain.
+    let mut msg = err.trim();
+    for prefix in ["yt-dlp failed:", "ERROR:"] {
+        if let Some(rest) = msg.strip_prefix(prefix) {
+            msg = rest.trim();
+        }
+    }
+    if let Some(rest) = msg.strip_prefix("[youtube:tab]") {
+        msg = rest.trim();
+        // Drop the "@handle:" / "@handle/shorts:" locator that follows.
+        if let Some((_, tail)) = msg.split_once(": ") {
+            msg = tail.trim();
+        }
+    }
+    format!("Couldn't fetch that channel: {msg}")
+}
+
+/// Handle for messages, e.g. "@houseofgadgetco" from the base URL.
+fn handle_label(base: &str) -> String {
+    base.rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("That channel")
+        .to_string()
+}
+
 async fn ingest(app: &tauri::AppHandle, db: &Db, url: &str) -> Result<Channel, String> {
     let base = normalize_channel_url(url);
     let cookies = cookies_browser(db);
-    // Either tab may be missing (Shorts-only or videos-only channels).
+    // Either tab may be missing (Shorts-only or videos-only channels):
+    // one tab answering is enough, the other counts as empty.
     let videos_res = fetch_tab(app, &base, "videos", &cookies).await;
     let shorts_res = fetch_tab(app, &base, "shorts", &cookies).await;
     let (videos, shorts) = match (videos_res, shorts_res) {
         (Ok(v), Ok(s)) => (v, s),
         (Ok(v), Err(_)) => (v, Value::Null),
         (Err(_), Ok(s)) => (Value::Null, s),
-        (Err(e), Err(_)) => return Err(e),
+        (Err(v_err), Err(s_err)) => {
+            let v_missing = is_missing_tab_error(&v_err);
+            let s_missing = is_missing_tab_error(&s_err);
+            if v_missing && s_missing {
+                // Channel exists but has neither tab: nothing to add.
+                // Common when an Instagram handle is typed bare, so
+                // point at the Instagram form instead of raw yt-dlp.
+                let handle = handle_label(&base);
+                return Err(format!(
+                    "{handle} has no videos or Shorts on YouTube yet, so \
+                     there's nothing to add. If you meant the Instagram \
+                     account, paste instagram.com/{} or ig:{} instead.",
+                    handle.trim_start_matches('@'),
+                    handle
+                ));
+            }
+            // Exactly one tab is missing and the other failed for a
+            // real reason (often a transient refusal on the second
+            // rapid request). Retry the surviving tab once before
+            // giving up, and surface ITS error — never the missing
+            // tab's, which is what misled users before.
+            if v_missing != s_missing {
+                let (tab, first_err) = if v_missing {
+                    ("shorts", s_err)
+                } else {
+                    ("videos", v_err)
+                };
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                match fetch_tab(app, &base, tab, &cookies).await {
+                    Ok(json) if tab == "shorts" => (Value::Null, json),
+                    Ok(json) => (json, Value::Null),
+                    Err(retry_err) => {
+                        return Err(friendly_fetch_error(if is_missing_tab_error(&retry_err) {
+                            &first_err
+                        } else {
+                            &retry_err
+                        }))
+                    }
+                }
+            } else {
+                return Err(friendly_fetch_error(&v_err));
+            }
+        }
     };
     // Channel metadata from whichever tab answered.
     let meta = if videos.is_null() { &shorts } else { &videos };
@@ -545,4 +646,43 @@ pub async fn fetch_video_meta(
         .into_iter()
         .find(|v| v.id == video_id)
         .ok_or_else(|| "video not found".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_tab_errors_are_recognised() {
+        // Exact screenshot error: Shorts-only channel, no Videos tab.
+        assert!(is_missing_tab_error(
+            "yt-dlp failed: ERROR: [youtube:tab] @houseofgadgetco: This channel does not have a videos tab"
+        ));
+        assert!(is_missing_tab_error(
+            "ERROR: [youtube:tab] @someone/shorts: This channel does not have a shorts tab"
+        ));
+        assert!(!is_missing_tab_error(
+            "yt-dlp failed: ERROR: [youtube:tab] @someone: HTTP Error 403: Forbidden"
+        ));
+        assert!(!is_missing_tab_error("failed to run yt-dlp: not found"));
+    }
+
+    #[test]
+    fn friendly_errors_drop_the_raw_prefix_chain() {
+        let msg = friendly_fetch_error(
+            "yt-dlp failed: ERROR: [youtube:tab] @houseofgadgetco/shorts: Unable to download API page",
+        );
+        assert_eq!(msg, "Couldn't fetch that channel: Unable to download API page");
+        assert!(friendly_fetch_error("ERROR: Sign in to confirm you're not a bot")
+            .contains("browser cookies"));
+        assert!(friendly_fetch_error("HTTP Error 404: Not Found").contains("ig:@handle"));
+    }
+
+    #[test]
+    fn handle_label_extracts_handle() {
+        assert_eq!(
+            handle_label("https://www.youtube.com/@houseofgadgetco"),
+            "@houseofgadgetco"
+        );
+    }
 }

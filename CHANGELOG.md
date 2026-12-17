@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.2 — 2026-12-17
+
+- Channel add fixed for Shorts-only and videos-only channels: a missing tab is treated as empty, not an error
+- Fetch errors are now friendly plain-language messages (bot-check/cookies, private, wrong handle) instead of raw yt-dlp output
+- If a handle has no YouTube videos or Shorts, the app suggests the Instagram form (instagram.com/<handle> or ig:@<handle>)
+
 ## v0.2.1 — 2026-12-16
 
 - Multiple destination channels, local file import, Instagram fetch
