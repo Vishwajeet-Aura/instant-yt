@@ -46,12 +46,31 @@ pub fn yt_dlp_runtime_args(app: &tauri::AppHandle) -> Vec<String> {
     }
 }
 
-/// `--cookies-from-browser <browser>` when the user enabled browser
-/// cookies in Settings. Signed-in cookies make yt-dlp look like a real
-/// viewer and largely stop YouTube's 403 throttling of bulk downloads.
-/// "none"/unknown values produce no args. Note Chrome/Edge lock their
-/// cookie database while running — yt-dlp then errors and the download
-/// path surfaces a hint to close the browser or use Firefox.
+/// `--cookies-from-browser <browser>` args. Cookie policy (separation):
+/// Instagram fetch/download always uses cookies (required); YouTube
+/// NEVER uses them on primary attempts — only as a last-resort retry
+/// after cookieless attempts hit 403/bot-check throttling. Callers
+/// decide; this just builds args. "none"/unknown produce no args.
+/// Note Chrome/Edge lock their cookie database while running.
+/// Cookie-database failure (Chrome/Edge locked DB, decrypt failure).
+/// On a YouTube last-resort cookie retry this must never mask the
+/// original YouTube error — callers check this and restore it.
+pub fn is_cookie_db_error(detail: &str) -> bool {
+    let d = detail.to_lowercase();
+    d.contains("could not copy") && d.contains("cookie")
+        || d.contains("failed to decrypt")
+        || d.contains("could not find") && d.contains("cookies database")
+}
+
+/// YouTube throttling / bot-check: the only failures where a
+/// last-resort cookie retry can help.
+pub fn is_throttle_or_bot_error(detail: &str) -> bool {
+    let d = detail.to_lowercase();
+    d.contains("403") || d.contains("429") || d.contains("forbidden")
+        || d.contains("sign in to confirm") || d.contains("not a bot")
+        || d.contains("too many requests")
+}
+
 pub fn cookie_args(browser: &str) -> Vec<String> {
     match browser {
         "chrome" | "edge" | "firefox" | "brave" | "opera" | "vivaldi" | "chromium" => {

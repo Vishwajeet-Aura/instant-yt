@@ -89,7 +89,7 @@ export default function SettingsView() {
             <span className="field-hint">Applies to videos downloaded from now on.</span>
           </label>
           <label className="field">
-            <span className="field-head">Use browser cookies for downloads</span>
+            <span className="field-head">Browser cookies (Instagram + YouTube fallback)</span>
             <select value={settings.cookiesBrowser}
               onChange={(e) => setSettings({ ...settings, cookiesBrowser: e.target.value as Settings["cookiesBrowser"] })}>
               <option value="none">Off — no cookies</option>
@@ -98,10 +98,10 @@ export default function SettingsView() {
               <option value="firefox">Firefox</option>
             </select>
             <span className="field-hint">
-              Signed-in cookies stop most "HTTP Error 403" throttling on bulk
-              downloads. Chrome/Edge lock their cookie database while running —
-              close the browser fully before downloading, or use Firefox
-              (works while open). The browser must be signed in to YouTube.
+              YouTube downloads run without cookies first; these are only a
+              last-resort retry if YouTube throttles (403). Chrome/Edge lock
+              their cookie database while running — that retry then just
+              skips, or use Firefox (works while open).
             </span>
             <span className="field-hint">
               Instagram sources also fetch through these cookies — the browser

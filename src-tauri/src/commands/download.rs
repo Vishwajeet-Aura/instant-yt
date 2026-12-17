@@ -1,6 +1,9 @@
 use crate::db::Db;
 use crate::models::{DownloadProgress, Video};
-use crate::sidecar::{cookie_args, sidecar_path, yt_dlp_runtime_args};
+use crate::sidecar::{
+    cookie_args, is_cookie_db_error, is_throttle_or_bot_error, sidecar_path,
+    yt_dlp_runtime_args,
+};
 use rusqlite::params;
 use std::collections::HashSet;
 use std::io::Write;
@@ -361,16 +364,28 @@ pub async fn download_video(
         // throttling on the 2nd+ video; this rides it out per-video
         // instead of failing the batch.
         let mut last: Option<AttemptFailure> = None;
-        for attempt in 0..3u32 {
-            if attempt > 0 {
-                let backoff = if attempt == 1 { 3 } else { 10 };
+        // Cookie separation: YouTube attempts are ALWAYS cookieless
+        // first (client rotation rides out most 403s). Browser cookies
+        // join only as one last-resort attempt after cookieless
+        // throttling, and only if the user configured a browser.
+        // Instagram is the opposite: cookies are required, so every
+        // IG attempt carries them.
+        let is_instagram = url.contains("instagram.com");
+        let cookies_configured = !matches!(cookies_browser.as_str(), "" | "none");
+        let mut plan: Vec<(u32, bool)> = vec![(0, is_instagram), (1, is_instagram), (2, is_instagram)];
+        let mut cookie_retry_note: Option<String> = None;
+        let mut i = 0usize;
+        while i < plan.len() {
+            let (attempt, use_cookies) = plan[i];
+            if i > 0 {
+                let backoff = if i == 1 { 3 } else { 10 };
                 if let Some(f) = &last {
                     emit(&app, DownloadProgress {
                         video_id, percent: 0.0, speed: None, eta: None,
                         status: "downloading".into(),
                         error: Some(format!(
-                            "Retrying ({}/3) in {backoff}s after: {}",
-                            attempt + 1, f.detail
+                            "Retrying ({}/{}) in {backoff}s after: {}",
+                            i + 1, plan.len(), f.detail
                         )),
                     });
                 }
@@ -379,31 +394,56 @@ pub async fn download_video(
                 // from the old client must not be resumed into.
                 cleanup_temps(&dir, &yt_id, true);
             }
-            match run_attempt(&app, video_id, &yt_id, &url, &quality, &cookies_browser, &dir, attempt).await {
+            let browser_arg = if use_cookies { cookies_browser.as_str() } else { "none" };
+            match run_attempt(&app, video_id, &yt_id, &url, &quality, browser_arg, &dir, attempt).await {
                 Ok(()) => {
                     last = None;
                     break;
                 }
                 Err(f) => {
                     log_download(&app, &format!(
-                        "download attempt {} failed video={video_id} yt={yt_id}: {}\n{}",
-                        attempt + 1, f.detail, f.stderr_tail
+                        "download attempt {} failed video={video_id} yt={yt_id} cookies={use_cookies}: {}\n{}",
+                        i + 1, f.detail, f.stderr_tail
                     ));
                     let retryable = should_retry(&f.detail);
+                    // Cookie-DB failure on the last-resort retry must
+                    // not mask the original YouTube error: restore it,
+                    // cookie problem becomes a secondary note.
+                    if use_cookies && !is_instagram && is_cookie_db_error(&f.detail) {
+                        if let Some(prev) = last.take() {
+                            cookie_retry_note = Some(format!(
+                                " (cookie retry couldn't read {cookies_browser} cookies — close it fully or pick Firefox in Settings)"
+                            ));
+                            last = Some(prev);
+                            break;
+                        }
+                    }
+                    let throttle = is_throttle_or_bot_error(&f.detail);
                     last = Some(f);
                     if !retryable {
                         break;
                     }
+                    // Append the one cookie attempt only at the end of
+                    // the cookieless plan, only for throttling.
+                    if i + 1 == plan.len() && !is_instagram && cookies_configured && throttle {
+                        plan.push((3, true));
+                    }
                 }
             }
+            i += 1;
         }
         if let Some(f) = last {
             let conn = db.0.lock().map_err(|_| "db lock poisoned")?;
             let _ = conn.execute("UPDATE videos SET state='failed' WHERE id=?1", [video_id]);
             drop(conn);
             let mut detail = f.detail;
-            if let Some(hint) = cookie_hint(&detail, &cookies_browser) {
-                detail.push_str(hint);
+            if is_cookie_db_error(&detail) {
+                if let Some(hint) = cookie_hint(&detail, &cookies_browser) {
+                    detail.push_str(hint);
+                }
+            }
+            if let Some(note) = &cookie_retry_note {
+                detail.push_str(note);
             }
             log_download(&app, &format!(
                 "download FAILED video={video_id} yt={yt_id}: {detail}"
@@ -571,6 +611,17 @@ mod tests {
         assert!(!should_retry("ERROR: [youtube] x: Video unavailable"));
         assert!(should_retry("ERROR: unable to download video data: HTTP Error 429: Too Many Requests"));
         assert!(should_retry("ERROR: [youtube] x: The read operation timed out"));
+    }
+
+    #[test]
+    fn cookie_db_errors_recognised() {
+        assert!(is_cookie_db_error(
+            "ERROR: Could not copy Chrome cookie database. See https://github.com/yt-dlp/yt-dlp/issues/7271"
+        ));
+        assert!(!is_cookie_db_error("ERROR: HTTP Error 403: Forbidden"));
+        assert!(is_throttle_or_bot_error("ERROR: HTTP Error 403: Forbidden"));
+        assert!(is_throttle_or_bot_error("Sign in to confirm you're not a bot"));
+        assert!(!is_throttle_or_bot_error("ERROR: Private video"));
     }
 
     #[test]

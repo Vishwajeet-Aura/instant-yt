@@ -177,7 +177,8 @@ pub struct Settings {
     /// (required to post comments). Read-only from the UI's side:
     /// set at connect time from Google's granted-scope response.
     pub comment_scope_granted: bool,
-    /// Browser to pull YouTube cookies from for yt-dlp fetch/download:
+    /// Browser cookies: required for Instagram; YouTube uses them only
+    /// as last-resort retry after cookieless 403s.
     /// "none" | "chrome" | "edge" | "firefox". Signed-in cookies stop
     /// most 403 throttling on bulk downloads.
     pub cookies_browser: String,

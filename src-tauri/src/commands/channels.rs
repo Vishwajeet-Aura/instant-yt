@@ -88,6 +88,35 @@ async fn fetch_tab(
     serde_json::from_str(&out).map_err(|e| format!("yt-dlp returned invalid JSON: {e}"))
 }
 
+/// YouTube tab fetch with cookie separation: cookieless first, always.
+/// Browser cookies only as a last-resort retry on 403/bot-check, and a
+/// cookie-DB failure there returns the ORIGINAL YouTube error.
+async fn fetch_tab_yt(
+    app: &tauri::AppHandle,
+    base_url: &str,
+    tab: &str,
+    cookies: &str,
+) -> Result<Value, String> {
+    match fetch_tab(app, base_url, tab, "none").await {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            let configured = !matches!(cookies, "" | "none");
+            if configured
+                && !is_missing_tab_error(&e)
+                && crate::sidecar::is_throttle_or_bot_error(&e)
+            {
+                match fetch_tab(app, base_url, tab, cookies).await {
+                    Ok(v) => Ok(v),
+                    Err(ce) if crate::sidecar::is_cookie_db_error(&ce) => Err(e),
+                    Err(ce) => Err(ce),
+                }
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
 /// view_count is an integer on the Videos tab but may be absent, a float,
 /// or a human string ("1.2K views") elsewhere — accept all three.
 fn parse_view_count(e: &Value) -> Option<i64> {
@@ -308,8 +337,8 @@ async fn ingest(app: &tauri::AppHandle, db: &Db, url: &str) -> Result<Channel, S
     let cookies = cookies_browser(db);
     // Either tab may be missing (Shorts-only or videos-only channels):
     // one tab answering is enough, the other counts as empty.
-    let videos_res = fetch_tab(app, &base, "videos", &cookies).await;
-    let shorts_res = fetch_tab(app, &base, "shorts", &cookies).await;
+    let videos_res = fetch_tab_yt(app, &base, "videos", &cookies).await;
+    let shorts_res = fetch_tab_yt(app, &base, "shorts", &cookies).await;
     let (videos, shorts) = match (videos_res, shorts_res) {
         (Ok(v), Ok(s)) => (v, s),
         (Ok(v), Err(_)) => (v, Value::Null),
@@ -342,7 +371,7 @@ async fn ingest(app: &tauri::AppHandle, db: &Db, url: &str) -> Result<Channel, S
                     ("videos", v_err)
                 };
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                match fetch_tab(app, &base, tab, &cookies).await {
+                match fetch_tab_yt(app, &base, tab, &cookies).await {
                     Ok(json) if tab == "shorts" => (Value::Null, json),
                     Ok(json) => (json, Value::Null),
                     Err(retry_err) => {
@@ -592,14 +621,48 @@ pub async fn fetch_video_meta(
     } else {
         format!("https://www.youtube.com/watch?v={yt_id}")
     };
-    let mut args: Vec<String> = cookie_args(&cookies_browser(&db));
-    args.extend(["-J".into(), "--no-warnings".into(), url]);
-    let out = run_capture(
-        &app,
-        "yt-dlp",
-        &args.iter().map(|a| a.as_str()).collect::<Vec<_>>(),
-    )
-    .await?;
+    // Cookie separation: Instagram meta needs cookies; YouTube meta is
+    // cookieless first, cookies only as last-resort on 403/bot-check,
+    // and a cookie-DB failure surfaces the original YouTube error.
+    let browser = cookies_browser(&db);
+    async fn run_meta(
+        app: &tauri::AppHandle,
+        url: &str,
+        browser: &str,
+        use_cookies: bool,
+    ) -> Result<String, String> {
+        let mut args: Vec<String> = if use_cookies {
+            cookie_args(browser)
+        } else {
+            Vec::new()
+        };
+        args.extend(["-J".into(), "--no-warnings".into(), url.to_string()]);
+        run_capture(
+            app,
+            "yt-dlp",
+            &args.iter().map(|a| a.as_str()).collect::<Vec<_>>(),
+        )
+        .await
+    }
+    let out = if platform == "instagram" {
+        run_meta(&app, &url, &browser, true).await?
+    } else {
+        match run_meta(&app, &url, &browser, false).await {
+            Ok(o) => o,
+            Err(e) => {
+                let configured = !matches!(browser.as_str(), "" | "none");
+                if configured && crate::sidecar::is_throttle_or_bot_error(&e) {
+                    match run_meta(&app, &url, &browser, true).await {
+                        Ok(o) => o,
+                        Err(ce) if crate::sidecar::is_cookie_db_error(&ce) => return Err(e),
+                        Err(ce) => return Err(ce),
+                    }
+                } else {
+                    return Err(e);
+                }
+            }
+        }
+    };
     let meta: Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
     let description = meta["description"].as_str().map(|s| s.to_string());
     let tags: Vec<String> = meta["tags"]
